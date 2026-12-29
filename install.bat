@@ -279,7 +279,7 @@ set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 echo ==========================================================
 if !EXIT_CODE! equ 0 (
-    echo   Installation complete! Next: download models via models\README.md
+    echo   Installation complete! Next: download models via README.md
     echo   and start server with: launcher.bat
 ) else (
     echo   Installation failed. Exit Code: !EXIT_CODE!

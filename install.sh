@@ -214,5 +214,5 @@ assert torch.cuda.is_available(), 'CUDA 不可用（检查是否误装了 CPU �
 
 echo ""
 echo "=========================================================="
-echo "  安装完成！下一步：按 models/README.md 下载权重，然后执行 ./launcher.sh"
+echo "  安装完成！下一步：按 README.md 下载权重，然后执行 ./launcher.sh"
 echo "=========================================================="

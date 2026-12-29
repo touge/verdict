@@ -75,7 +75,8 @@ pip install "triton-windows>=3.6,<3.7"
   ```bash
   modelscope download --model NickYuan/verdict --local_dir models
   ```
-- 各个模型的上游来源与单独下载命令见 [models/README.md](models/README.md)。
+- 完整模型清单、上游 HuggingFace 来源与避坑说明见下文「[模型清单与下载指南](#模型清单与下载指南)」。
+- *注：`models/` 整个目录已被 `.gitignore` 忽略（服务器部署时通常为软链接），仓库不再追踪其中任何文件。*
 
 ### 5. 本地命令行快速实测（不启 Web 服务）
 先验 MVP 波形清洗与报告生成（Stage 0/1）：
@@ -128,8 +129,84 @@ launcher.bat
   - `src/logic/`：Markdown 报告渲染（`reporter.py`）
   - `src/utils/`：通用格式化工具（`formatting.py`）
   - `src/pipelines/`：`s0` 预处理 → `s1` 零漂移波形清洗与粗筛 → `s2` 全片 ASR 扫描/字级对齐/自然度分 → `s3` 多音字盲测 → `s4` Omni 疑难终审
-- `models/`：本地权重目录与下载指南（见 `models/README.md`）
+- `models/`：本地权重目录（完整忽略，支持软链接；下载清单见下文）
 - `eval/gold_audio_cases/`：黄金测试集说明与标注模板
 - `config.yaml`：路径、阈值与模型档位配置
 - `tasks/`：运行时自动创建的任务产物目录（可定时清理）
 - `PLAN.md`：一期纯音频完整落地方案
+
+## 模型清单与下载指南
+
+> 照着下表建目录、复制命令即可把一期所需的本地权重全部拉齐到 **RTX 4090（24G 显存 + 64G 内存）** 主机上。
+>
+> **统一模型仓库（ModelScope，国内推荐一键拉取）**：[https://www.modelscope.cn/models/NickYuan/verdict](https://www.modelscope.cn/models/NickYuan/verdict)
+
+### 1. `models/` 推荐目录结构
+
+```text
+verdict/models/
+├── qwen3-forced-aligner-0.6b/         # [必下] 字级时间戳对齐（算真实去尾静音语速）
+├── sensevoice-small/                  # [必下] 超快转写 + 情绪/事件检测（喘气/噪音）
+├── qwen2.5-omni-7b-awq/               # [必下] 4-bit 主力听审模型（~12.9GB VRAM 峰值）
+├── utmos-pytorch/                     # [推荐] 合成自然度 MOS 评分（商用替代 NISQA）
+├── wav2vec2-espeak-ipa/               # [推荐] 多语 IPA 音素识别（盲测读音偏差）
+├── nisqa/                             # [可选] 噪声/染色/断续/响度评分（注意非商用许可）
+│   └── nisqa_tts.tar
+├── mandarin-mfa/                      # [可选] 中文 MFA 声学/词典/G2P 模型
+├── minicpm-o-4_5/                     # [可选] 备选听审模型（与 Qwen2.5-Omni-7B 对比）
+└── qwen3-omni-30b-a3b-captioner/      # [可选对照] 仅作短切片精度基准（4-bit 贴顶 24G）
+```
+
+### 2. 完整模型清单与上游地址
+
+| 本地子目录 | 模型仓库 ID | 下载地址 | 作用 | 许可与注意事项 |
+| :--- | :--- | :--- | :--- | :--- |
+| `qwen3-forced-aligner-0.6b/` | `Qwen/Qwen3-ForcedAligner-0.6B` | [HuggingFace](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) | 字/词级强制对齐，剔除句尾静音算真实语速 | **Apache 2.0**；约 2–4GB VRAM |
+| `sensevoice-small/` | `FunAudioLLM/SenseVoiceSmall` | [HuggingFace](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) | 超快转写 + 情绪/音频事件标签 | **FunASR 协议（允许商用，须保留署名）**；`<2GB` VRAM |
+| `qwen2.5-omni-7b-awq/` | `Qwen/Qwen2.5-Omni-7B-AWQ` | [HuggingFace](https://huggingface.co/Qwen/Qwen2.5-Omni-7B-AWQ) | **主力听审大模型**（仅听疑难切片） | Qwen 开源协议；4-bit 实测峰值约 **12.87GB VRAM** |
+| `utmos-pytorch/` | `Blinorot/UTMOS-PyTorch` | [HuggingFace](https://huggingface.co/Blinorot/UTMOS-PyTorch) | 预测 TTS 合成自然度 MOS 分 | 无 fairseq 依赖，推荐作轻量化音质分 |
+| `wav2vec2-espeak-ipa/` | `facebook/wav2vec2-xlsr-53-espeak-cv-ft` | [HuggingFace](https://huggingface.co/facebook/wav2vec2-xlsr-53-espeak-cv-ft) | 多语种 **IPA 音素识别**（不输出汉字，适合盲测实际读音） | 避开输出汉字的 `chinese-zh-cn` CTC |
+| `nisqa/` | `gabrielmittag/NISQA`（取 `weights/nisqa_tts.tar`） | [GitHub](https://github.com/gabrielmittag/NISQA) | 细粒度测噪声/音色染色/断续/响度 | **权重为 CC BY-NC-SA 4.0（非商用）** |
+| `mandarin-mfa/` | `MontrealCorpusTools/mandarin_mfa` | [HuggingFace](https://huggingface.co/MontrealCorpusTools/mandarin_mfa) | 中文 MFA 声学、词典与 G2P | 预留扩展 |
+| `minicpm-o-4_5/` | `openbmb/MiniCPM-o-4_5` | [HuggingFace](https://huggingface.co/openbmb/MiniCPM-o-4_5) · [ModelScope](https://modelscope.ai/models/OpenBMB/MiniCPM-o-4_5) | 9B 全模态备选听审 | 建议与 `Qwen2.5-Omni-7B-AWQ` 在黄金集上 A/B 对比 |
+| `qwen3-omni-30b-a3b-captioner/` | `Qwen/Qwen3-Omni-30B-A3B-Captioner` | [HuggingFace](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Captioner) | 对 ≤30s 音频做细粒度声学描述（基准对照） | **Apache 2.0**；4-bit 仍约 **19–25GB VRAM** |
+
+### 3. 一键下载命令（在 `verdict/` 根目录执行）
+
+先装下载工具：
+
+```bash
+pip install -U "huggingface_hub[cli]" modelscope
+```
+
+**方式一：从项目统一 ModelScope 仓库一次拉齐（国内推荐）**
+
+```bash
+modelscope download --model NickYuan/verdict --local_dir models
+```
+
+**方式二：按上游仓库分别下载（国内慢可加 `HF_ENDPOINT=https://hf-mirror.com`）**
+
+```bash
+# 必下三件套
+huggingface-cli download Qwen/Qwen3-ForcedAligner-0.6B --local-dir models/qwen3-forced-aligner-0.6b
+huggingface-cli download FunAudioLLM/SenseVoiceSmall --local-dir models/sensevoice-small
+huggingface-cli download Qwen/Qwen2.5-Omni-7B-AWQ --local-dir models/qwen2.5-omni-7b-awq
+
+# 推荐组件（音质自然度 & 音素盲测）
+huggingface-cli download Blinorot/UTMOS-PyTorch --local-dir models/utmos-pytorch
+huggingface-cli download facebook/wav2vec2-xlsr-53-espeak-cv-ft --local-dir models/wav2vec2-espeak-ipa
+
+# 可选对比模型
+huggingface-cli download MontrealCorpusTools/mandarin_mfa --local-dir models/mandarin-mfa
+huggingface-cli download openbmb/MiniCPM-o-4_5 --local-dir models/minicpm-o-4_5
+```
+
+*(若某仓库在 ModelScope 有同名镜像，也可用 `modelscope download --model <repo_id> --local_dir models/<subdir>` 拉取。)*
+
+### 4. 模型下载避坑提醒
+
+1. **磁盘空间预留**：一期 5 个已启用模型实测共约 **17.6 GB**，建议预留 **25–30GB**；如再拉 `MiniCPM-o-4_5` 或 `Qwen3-Omni-30B-A3B-Captioner` 做对照，建议预留 **120GB+**。
+2. **多音字别下错 `wav2vec2` 权重**：
+   - `jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn` 输出的是汉字而不是音素，不能直接拿来判多音字；
+   - `TencentGameMate/chinese-wav2vec2-large` 是无 CTC 头的纯预训练底座，不能开箱直接识别。

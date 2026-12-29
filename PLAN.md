@@ -65,8 +65,7 @@ verdict/
 │   └── s4_omni_review.py    # Qwen2.5-Omni-7B 4-bit 疑难切片盲听/终审
 ├── eval/
 │   └── gold_audio_cases/    # 黄金测试集（真错读多音字/真爆破/真吞字/假抢拍排比）
-├── models/                  # 本地权重目录（见 verdict_models_download.md 下载清单）
-│   └── README.md            # 直接放 models/README.md，含仓库地址与一键下载命令
+├── models/                  # 本地权重目录（完整忽略，支持软链接；下载清单见根目录 README.md）
 ├── tasks/                   # 每个任务的输入、产物与可自动清理的 tmp/ 切片
 ├── config.yaml              # 阈值、模型路径、量化档位、超时配置
 └── README.md
