@@ -1,0 +1,23 @@
+# Local model weights (keep download guide README.md)
+models/*
+!models/README.md
+
+# Local Python environments & bytecode caches
+python3.11/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Runtime task artifacts & local test fixtures
+tasks/
+test/
+
+# Logs & temp files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

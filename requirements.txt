@@ -1,0 +1,33 @@
+# === 核心与 Stage 0/1（CPU 必装，零显存即可跑通 MVP） ===
+numpy>=1.26.0
+PyYAML>=6.0.1
+pydantic>=2.7.0
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+
+# === Stage 2/3/4（在 RTX 4090 主机按需启用） ===
+# torch>=2.4.0          # 实测：2.11.0+cu128（需从 PyTorch cu128 源单独安装）
+# torchaudio>=2.4.0     # 实测：2.11.0+cu128
+# torchvision           # gptqmodel 启动依赖，从 cu128 源 --no-deps 安装
+# transformers>=4.51.0  # 实测：5.27.1（5.x 已移除 autoawq，改用下方 gptqmodel）
+# accelerate>=0.34.0
+# funasr>=1.1.0
+# modelscope>=1.18.0
+# soundfile>=0.12.1
+# librosa>=0.10.2
+# qwen-omni-utils>=0.0.8
+# WeTextProcessing>=1.0.3
+# pypinyin>=0.51.0
+#
+# === Stage 2 强制对齐（Qwen3-ForcedAligner-0.6B） ===
+# qwen-asr              # 必须用 --no-deps 安装，以免把 transformers 5.x 降级回 4.57.6
+#
+# === Qwen2.5-Omni-7B-AWQ（Windows + torch 2.11 + transformers 5.x 实测组合） ===
+# 注：安装 pypcre 时中文 Windows 需设 CMAKE_GENERATOR="Visual Studio 17 2022"
+#     且均需加 --no-build-isolation，详见 README.md
+# pypcre>=0.3.2
+# gptqmodel==7.1.0
+# tokenicer==0.0.13
+# setuptools<82
+# triton-windows>=3.6,<3.7

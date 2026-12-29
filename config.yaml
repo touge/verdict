@@ -1,0 +1,65 @@
+server:
+  host: "0.0.0.0"
+  port: 8765
+  tasks_dir: "tasks"
+  default_stages: ["s0", "s1", "s2", "s3", "s4"]
+
+api:
+  # Bearer Token 鉴权（环境变量 VERDICT_API_TOKEN 优先级更高，对齐 IndexTTS-API / KamlPro）
+  # 留空 "" 可关闭鉴权（仅限本机/内网调试）；公网部署请务必保留强随机令牌
+  token: "JVwmRkjabvyG8yjf_i6ZgsA18ssmnoClGrRRqfWMjio"
+
+cleanup:
+  enabled: true
+  retention_hours: 24        # 任务产物保留时长（小时），如 12 或 24
+  interval_minutes: 30       # 运行中定时清理间隔（分钟）
+  clean_on_startup: true     # HTTP 服务启动时立即检查清理一次
+
+paths:
+  models_dir: "models"
+  ffmpeg_bin: "ffmpeg"
+  ffprobe_bin: "ffprobe"
+
+dsp_clean:
+  hop_ms: 10
+  max_pop_ms: 85
+  min_pop_peak: 0.0055
+  max_pop_peak: 0.060
+  max_pop_rms: 0.018
+  left_silence_ms: 100
+  right_silence_ms: 80
+  mute_pad_ms: 15
+  fade_ms: 12
+  limiter_thresh: 0.36
+  limiter_ceil: 0.42
+  min_pause_ms: 320
+  pause_rel_min: 0.20
+  pause_rel_max: 0.82
+  max_pops_listed: 25
+  max_pauses_listed: 20
+  rate_top_k: 6
+  export_clips: true
+  clip_pad_pre_sec: 0.8
+  clip_pad_post_sec: 0.8
+
+models:
+  # 以下 local_dir 默认相对于 paths.models_dir（若填绝对路径则直接使用）；默认全部启用，如需关闭某个模型再加 enabled: false
+  forced_aligner:
+    local_dir: "qwen3-forced-aligner-0.6b"
+  sensevoice:
+    local_dir: "sensevoice-small"
+  utmos:
+    local_dir: "utmos-pytorch"
+  wav2vec2_ipa:
+    local_dir: "wav2vec2-espeak-ipa"
+  omni_reviewer:
+    # 可切换为 minicpm-o-4_5 做黄金集 A/B 对比
+    local_dir: "qwen2.5-omni-7b-awq"
+    backend: "transformers"  # transformers | vllm
+    max_new_tokens: 256
+    # 仅对算法风险分 >= 该阈值的条目送入 Omni 复审（设 0.0 即全量听审，消除待听审）
+    min_algo_score_for_omni: 0.0
+
+subprocess:
+  timeout_sec_default: 900
+  timeout_sec_omni: 1800

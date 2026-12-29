@@ -1,0 +1,242 @@
+"""API v1：纯音频质检任务路由（含 KamlPro 标准 /status 与 /cancel 根路径入口）。"""
+
+import copy
+import json
+import os
+import shutil
+import uuid
+from typing import Optional
+
+import yaml
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile
+
+from src.api.schemas import (
+    KamlStatusResponse,
+    ReviewResultResponse,
+    ReviewStatusResponse,
+    ReviewSubmitResponse,
+    StandardEnvelope,
+)
+from src.core.runtime import CFG, DEFAULT_STAGES, TASKS_DIR, worker
+from src.core.security import verify_token
+
+# 版本化业务路由：/v1/reviews/...
+router = APIRouter(prefix="/v1/reviews", tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
+
+# KamlPro / IndexTTS-API 标准调度路由：/status/{task_id}、/cancel/{task_id}
+kaml_router = APIRouter(tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
+
+
+def _attach_urls(task_id: str, data: dict) -> dict:
+    data["clean_wav_url"] = f"/files/{task_id}/clean_master.wav"
+    data["report_md_url"] = f"/files/{task_id}/report.md"
+    for it in data.get("issues", []):
+        if it.get("clip_relpath"):
+            it["clip_url"] = f"/files/{task_id}/{it['clip_relpath']}"
+            it["preview_url"] = f"/preview/{task_id}/{it['id']}"
+    return data
+
+
+@router.post(
+    "/audio",
+    summary="提交纯音频质检任务",
+    response_model=ReviewSubmitResponse,
+    description=(
+        "提交一条 `16-bit PCM .wav` 音频及可选配对 `.srt` 字幕，加入纯内存单卡 FIFO 队列异步评审。\n\n"
+        "### 基础示例（同机路径调用）\n"
+        "```text\n"
+        "wav_path = D:/AIGC/KalmComputingCenter/verdict/test/master_audio.wav\n"
+        "srt_path = D:/AIGC/KalmComputingCenter/verdict/test/master_subtitle.srt\n"
+        "```\n\n"
+        "### 完整示例（含可选参数）\n"
+        "```text\n"
+        "wav_path                = D:/path/to/master_audio.wav   // 与上传 wav 二选一\n"
+        "srt_path                = D:/path/to/master_subtitle.srt // 可选\n"
+        "stages                  = s0,s1,s2,s3,s4                // 可选，默认全流程（s1 必含）\n"
+        "min_algo_score_for_omni = 0.0                           // 可选，0.0=全量听审\n"
+        "export_clips            = true                          // 可选，是否生成可试听切片\n"
+        "```\n\n"
+        "### 返回示例（对齐 KamlPro / IndexTTS-API）\n"
+        "```json\n"
+        "{\n"
+        '  "status": "success",\n'
+        '  "code": 0,\n'
+        '  "message": "任务已入队",\n'
+        '  "data": { "task_id": "a1b2c3d4e5f6" },\n'
+        '  "stages": ["s0", "s1", "s2", "s3", "s4"]\n'
+        "}\n"
+        "```"
+    ),
+)
+def create_audio_review(
+    wav: Optional[UploadFile] = File(
+        default=None, description="上传的 16-bit PCM .wav 音频文件（与 wav_path 二选一；无大小上限，超大文件推荐走同机 wav_path）"
+    ),
+    srt: Optional[UploadFile] = File(
+        default=None, description="上传的配对 .srt 字幕文件（可选，推荐提供）"
+    ),
+    wav_path: Optional[str] = Form(
+        default=None, description="服务端本地 .wav 绝对路径（同机调用推荐，零拷贝，与 wav 二选一）"
+    ),
+    srt_path: Optional[str] = Form(
+        default=None, description="服务端本地 .srt 绝对路径（可选）"
+    ),
+    stages: Optional[str] = Form(
+        default=None, description="逗号分隔执行阶段，如 's0,s1' 或 's0,s1,s2,s3,s4'（s1 必含）"
+    ),
+    min_algo_score_for_omni: Optional[float] = Form(
+        default=None,
+        ge=0.0,
+        le=10.0,
+        description="仅对算法风险分 >= 该值的条目送入 Omni 听审（默认 0.0 全量听审）",
+    ),
+    export_clips: Optional[bool] = Form(
+        default=None, description="是否导出疑点试听切片（默认 true；跑 s2/s3/s4 请保持 true）"
+    ),
+):
+    task_id = uuid.uuid4().hex[:12]
+    job_dir = os.path.join(TASKS_DIR, task_id)
+    os.makedirs(job_dir, exist_ok=True)
+
+    if wav is not None:
+        in_wav = os.path.join(job_dir, "input.wav")
+        with open(in_wav, "wb") as f:
+            shutil.copyfileobj(wav.file, f, length=8 * 1024 * 1024)
+    elif wav_path and os.path.isfile(wav_path):
+        in_wav = os.path.abspath(wav_path)
+    else:
+        raise HTTPException(status_code=400, detail="请上传 wav 文件或提供有效的服务端 wav_path")
+
+    in_srt = None
+    if srt is not None:
+        in_srt = os.path.join(job_dir, "input.srt")
+        with open(in_srt, "wb") as f:
+            shutil.copyfileobj(srt.file, f, length=1024 * 1024)
+    elif srt_path and os.path.isfile(srt_path):
+        in_srt = os.path.abspath(srt_path)
+
+    stage_list = [s.strip() for s in stages.split(",") if s.strip()] if stages else list(DEFAULT_STAGES)
+
+    if min_algo_score_for_omni is not None or export_clips is not None:
+        job_cfg = copy.deepcopy(CFG)
+        if min_algo_score_for_omni is not None:
+            job_cfg.setdefault("models", {}).setdefault("omni_reviewer", {})[
+                "min_algo_score_for_omni"
+            ] = float(min_algo_score_for_omni)
+        if export_clips is not None:
+            job_cfg.setdefault("dsp_clean", {})["export_clips"] = bool(export_clips)
+        with open(os.path.join(job_dir, "config.yaml"), "w", encoding="utf-8") as cf:
+            yaml.safe_dump(job_cfg, cf, allow_unicode=True, sort_keys=False)
+
+    worker.enqueue(task_id, in_wav, in_srt, job_dir, stage_list)
+    return {
+        "status": "success",
+        "code": 0,
+        "message": "任务已入队",
+        "data": {"task_id": task_id},
+        "stages": stage_list,
+    }
+
+
+@router.get(
+    "/{task_id}",
+    summary="查询任务状态（简洁版）",
+    response_model=ReviewStatusResponse,
+    description="返回简洁版状态与进度；KamlPro 轮询请直接使用 `GET /status/{task_id}`。",
+)
+def get_review_status(
+    task_id: str = Path(..., description="任务唯一 ID", examples=["a1b2c3d4e5f6"]),
+):
+    job = worker.get_job(task_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="task not found")
+    return {
+        "task_id": job["task_id"],
+        "status": job["status"],
+        "progress": job["progress"],
+        "message": job["message"],
+    }
+
+
+@router.get(
+    "/{task_id}/result",
+    summary="获取完整评审结果与试听/下载链接",
+    response_model=ReviewResultResponse,
+    description=(
+        "任务完成后返回完整 JSON 报告、`report_markdown` 全文、`clean_wav_url`、`report_md_url`，"
+        "以及每条疑点的在线试听链接 `preview_url`（`/preview/{task_id}/{id}`）和下载链接 `clip_url`（`/files/{task_id}/clips/...`）。"
+    ),
+)
+def get_review_result(
+    task_id: str = Path(..., description="任务唯一 ID", examples=["a1b2c3d4e5f6"]),
+):
+    job = worker.get_job(task_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="task not found")
+    if job["status"] != "done":
+        return {
+            "task_id": task_id,
+            "status": job["status"],
+            "progress": job["progress"],
+            "message": job["message"],
+        }
+    res_path = os.path.join(job["job_dir"], "result.json")
+    with open(res_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["status"] = "done"
+    data["progress"] = 100
+    return _attach_urls(task_id, data)
+
+
+@kaml_router.get(
+    "/status/{task_id}",
+    summary="查询任务实时进度（KamlPro / IndexTTS-API 标准契约）",
+    response_model=KamlStatusResponse,
+    description=(
+        "供 **KamlPro** 执行器每 2 秒轮询，并通过网关 WebSocket 总线实时推送 `task_progress` 给前端。\n\n"
+        "- 外层 `status` 取值：`pending` / `processing` / `completed` / `failed`\n"
+        "- `progress` 为 **0~100 单调递增百分比**\n"
+        "- 完成后 `data` 内所有产物链接均为**相对路径**（严禁内网 IP/端口）"
+    ),
+)
+def get_kaml_status(
+    task_id: str = Path(..., description="提交任务时返回的 task_id", examples=["a1b2c3d4e5f6"]),
+):
+    job = worker.get_job(task_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="task not found")
+    done = job["kaml_status"] == "completed"
+    return {
+        "status": job["kaml_status"],
+        "message": job["message"],
+        "progress": job["progress"],
+        "data": {
+            "task_id": job["task_id"],
+            "stage": job["stage"],
+            "progress": job["progress"],
+            "current_chunk": job["current_chunk"],
+            "total_chunks": job["total_chunks"],
+            "queue_position": job["queue_position"],
+            "queue_size": job["queue_size"],
+            "error": job["error"],
+            "file_url": f"/files/{task_id}/clean_master.wav" if done else None,
+            "download_url": f"/files/{task_id}/clean_master.wav" if done else None,
+            "report_url": f"/files/{task_id}/report.md" if done else None,
+            "result_url": f"/v1/reviews/{task_id}/result" if done else None,
+        },
+    }
+
+
+@kaml_router.post(
+    "/cancel/{task_id}",
+    summary="取消任务并立即释放显存（KamlPro 标准契约）",
+    response_model=StandardEnvelope,
+    description="排队中任务直接移出队列；执行中任务立即终止当前子进程树（`taskkill /T /F` / `SIGTERM`），100% 归还显存。",
+)
+def cancel_task(
+    task_id: str = Path(..., description="待取消的 task_id", examples=["a1b2c3d4e5f6"]),
+):
+    res = worker.cancel_job(task_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return {"status": "success", "code": 0, "message": res["message"], "data": res}
