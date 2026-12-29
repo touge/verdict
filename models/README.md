@@ -1,6 +1,8 @@
 # 「评审（verdict）」一期纯音频模型清单与下载指南
 
 > 本文件直接放到 `verdict/models/README.md`，照着建目录、复制命令即可把一期所需的本地权重全部拉齐到 **RTX 4090（24G 显存 + 64G 内存）** 主机上。
+>
+> **统一模型仓库（ModelScope，国内推荐一键拉取）**：[https://www.modelscope.cn/models/NickYuan/verdict](https://www.modelscope.cn/models/NickYuan/verdict)
 
 ---
 
@@ -59,7 +61,15 @@ verdict/models/
 pip install -U "huggingface_hub[cli]" modelscope
 ```
 
-### 必下三件套（推荐先用 HuggingFace；国内慢可在命令前加 `HF_ENDPOINT=https://hf-mirror.com`）
+### 方式一：从项目统一 ModelScope 仓库一次拉齐（推荐）
+
+仓库地址：[https://www.modelscope.cn/models/NickYuan/verdict](https://www.modelscope.cn/models/NickYuan/verdict)
+
+```bash
+modelscope download --model NickYuan/verdict --local_dir models
+```
+
+### 方式二：按上游仓库分别下载（推荐先用 HuggingFace；国内慢可在命令前加 `HF_ENDPOINT=https://hf-mirror.com`）
 
 ```bash
 # 1. 字级强制对齐（Apache 2.0）

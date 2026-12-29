@@ -71,7 +71,11 @@ pip install "triton-windows>=3.6,<3.7"
 > - 仅调用 `model.thinker.generate(...)` 做理解推理，避免触发 Talker/Code2Wav 发声链路。
 
 ### 4. 下载本地模型权重
-见 [models/README.md](models/README.md) 中的完整清单与一键下载命令。
+- **统一模型仓库（ModelScope，国内推荐）**：[https://www.modelscope.cn/models/NickYuan/verdict](https://www.modelscope.cn/models/NickYuan/verdict)
+  ```bash
+  modelscope download --model NickYuan/verdict --local_dir models
+  ```
+- 各个模型的上游来源与单独下载命令见 [models/README.md](models/README.md)。
 
 ### 5. 本地命令行快速实测（不启 Web 服务）
 先验 MVP 波形清洗与报告生成（Stage 0/1）：
