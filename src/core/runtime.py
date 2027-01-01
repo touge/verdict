@@ -1,4 +1,4 @@
-"""服务运行时单例与配置加载（供 app/main.py 与各 API 路由模块共享，避免循环依赖）。"""
+"""服务运行时单例与配置加载（供 src/main.py 与各 API 路由模块共享，避免循环依赖）。"""
 
 import os
 import yaml

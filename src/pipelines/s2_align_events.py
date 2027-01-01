@@ -74,7 +74,6 @@ def _to_han_and_py(text: str):
 _EQ_PY = {
     "de": "de", "di": "de",
     "le": "le", "liao": "le",
-    "着": "zhe",
     "na": "na", "nei": "na",
     "zhe": "zhe", "zhei": "zhe",
     "shui": "shui", "shei": "shui",
@@ -330,11 +329,10 @@ def run_stage2(job_dir: str, cfg: dict):
                 src_hi = clean_wav if (clean_wav and os.path.isfile(clean_wav)) else infer_wav
                 wav_hi, sr_hi = sf.read(src_hi, dtype="float32")
                 n_hi = wav_hi.shape[0]
-                tmp_sv_dir = os.path.join(job_dir, "tmp_sv")
-                os.makedirs(tmp_sv_dir, exist_ok=True)
                 asr_seq = 0
-                total_cues = len(cues)
-                for ci, cue in enumerate(cues, 1):
+                sv_batch = max(1, int(m_cfg.get("sensevoice", {}).get("batch_size", 16)))
+                valid_cues = []
+                for cue in cues:
                     t0 = float(cue["start"])
                     t1 = float(cue["end"])
                     txt = str(cue.get("text") or "").strip()
@@ -344,67 +342,66 @@ def run_stage2(job_dir: str, cfg: dict):
                     s1 = min(n16, int((t1 + 0.08) * sr16))
                     if s1 <= s0:
                         continue
-                    res = model.generate(input=wav_16k[s0:s1], language="zh", use_itn=False)
-                    if not res:
-                        continue
-                    asr_text = str(res[0].get("text", ""))
-                    asr_checked += 1
-                    if ci == 1 or ci % 15 == 0 or ci == total_cues:
-                        _emit_progress(
-                            0.45 * ci / max(1, total_cues),
-                            f"SenseVoice 全片扫描 ({ci}/{total_cues})",
-                            ci,
-                            total_cues,
-                        )
-                    bad, target_w, detail, score = _compare_cue_asr(txt, asr_text)
-                    if bad:
-                        asr_seq += 1
-                        iid = f"asr_{asr_seq:04d}"
-                        clip_path = os.path.join(clips_dir, f"{iid}.wav")
-                        hs0 = max(0, int((t0 - 0.15) * sr_hi))
-                        hs1 = min(n_hi, int((t1 + 0.15) * sr_hi))
-                        sf.write(clip_path, wav_hi[hs0:hs1], sr_hi)
-                        issues.append({
-                            "id": iid,
-                            "category": "pronunciation",
-                            "start_sec": round(t0, 3),
-                            "end_sec": round(t1, 3),
-                            "subtitle": txt,
-                            "target_word": target_w,
-                            "algo_score": score,
-                            "metrics": {
-                                "cue_index": cue.get("idx"),
-                                "sensevoice_text": _strip_sv_tags(asr_text),
-                                "mismatch_detail": detail,
-                            },
-                            "verdict": "pending",
-                            "reason": detail,
-                            "heard_pinyin": None,
-                            "clip_relpath": f"clips/{iid}.wav",
-                        })
-                        asr_flagged += 1
+                    valid_cues.append((cue, t0, t1, txt, wav_16k[s0:s1]))
 
-            # 1b. 对既有候选切片也附着 SenseVoice 文本
-            hits = 0
-            for it in issues:
-                if it.get("category") == "pronunciation":
-                    continue
-                clip_rel = it.get("clip_relpath")
-                if not clip_rel:
-                    continue
-                clip_path = os.path.join(job_dir, clip_rel)
-                if not os.path.isfile(clip_path):
-                    continue
-                res = model.generate(input=clip_path, language="zh", use_itn=True)
-                if res:
-                    it.setdefault("metrics", {})["sensevoice_text"] = str(res[0].get("text", ""))
-                    hits += 1
+                total_cues = len(valid_cues)
+                for b0 in range(0, total_cues, sv_batch):
+                    chunk = valid_cues[b0 : b0 + sv_batch]
+                    batch_inputs = [x[4] for x in chunk]
+                    try:
+                        batch_res = model.generate(
+                            input=batch_inputs,
+                            language="zh",
+                            use_itn=False,
+                            batch_size_s=300,
+                        )
+                    except Exception as e:
+                        print(f"[s2] SenseVoice batch fallback to single ({type(e).__name__}: {e})", flush=True)
+                        batch_res = []
+                        for x in chunk:
+                            r = model.generate(input=x[4], language="zh", use_itn=False)
+                            batch_res.append(r[0] if r else {"text": ""})
+                    for (cue, t0, t1, txt, _), r_item in zip(chunk, batch_res):
+                        asr_text = str((r_item or {}).get("text", ""))
+                        asr_checked += 1
+                        bad, target_w, detail, score = _compare_cue_asr(txt, asr_text)
+                        if bad:
+                            asr_seq += 1
+                            iid = f"asr_{asr_seq:04d}"
+                            clip_path = os.path.join(clips_dir, f"{iid}.wav")
+                            hs0 = max(0, int((t0 - 0.15) * sr_hi))
+                            hs1 = min(n_hi, int((t1 + 0.15) * sr_hi))
+                            sf.write(clip_path, wav_hi[hs0:hs1], sr_hi)
+                            issues.append({
+                                "id": iid,
+                                "category": "pronunciation",
+                                "start_sec": round(t0, 3),
+                                "end_sec": round(t1, 3),
+                                "subtitle": txt,
+                                "target_word": target_w,
+                                "algo_score": score,
+                                "metrics": {
+                                    "cue_index": cue.get("idx"),
+                                    "sensevoice_text": _strip_sv_tags(asr_text),
+                                    "mismatch_detail": detail,
+                                },
+                                "verdict": "pending",
+                                "reason": detail,
+                                "heard_pinyin": None,
+                                "clip_relpath": f"clips/{iid}.wav",
+                            })
+                            asr_flagged += 1
+                    _emit_progress(
+                        0.45 * min(total_cues, b0 + len(chunk)) / max(1, total_cues),
+                        f"SenseVoice 全片扫描 ({min(total_cues, b0 + len(chunk))}/{total_cues})",
+                        min(total_cues, b0 + len(chunk)),
+                        total_cues,
+                    )
+
             del model
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            notes["sensevoice"] = (
-                f"全片扫描 {asr_checked} 句检出 {asr_flagged} 处发音/吞字疑点，并核验 {hits} 条既有切片"
-            )
+            notes["sensevoice"] = f"全片批量扫描 {asr_checked} 句检出 {asr_flagged} 处发音/吞字疑点"
         except Exception as e:
             notes["sensevoice"] = f"调用失败（已跳过）：{type(e).__name__}: {e}"
 
@@ -510,7 +507,7 @@ def run_stage2(job_dir: str, cfg: dict):
                 notes["utmos"] = f"UTMOS 已评 {len(scores)} 条切片，自然度均值 {utmos_mean:.3f}（最低 {min(scores):.3f}）"
                 _emit_progress(1.0, f"Stage 2 完成（UTMOS 均值 {utmos_mean:.3f}）", len(scores), len(scores))
             else:
-                notes["utmos"] = f"未找到可评分切片（参考 infer_wav={infer_wav}）"
+                notes["utmos"] = f"未找到可评分切片（目录 {clips_dir}）"
         except Exception as e:
             notes["utmos"] = f"调用失败（已跳过）：{type(e).__name__}: {e}"
 

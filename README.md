@@ -90,7 +90,7 @@ python run_cli.py --wav D:\path\to\master_audio.wav --srt D:\path\to\master_subt
 
 | 编号 | 对应脚本 | 干什么活 | 需要 GPU / 模型吗？ | 产出文件（在 `tasks/<task_id>/` 下） |
 | --- | --- | --- | --- | --- |
-| `s0` | `src/pipelines/s0_prepare.py` | 校验原音频是否为 16-bit PCM，并派生一份 `16kHz` 单声道推理副轨（不改动原音频时长） | 不需要（纯 CPU） | `infer_16k_mono.wav`、`stages/s0_meta.json`、`stages/s0.log` |
+| `s0` | `src/pipelines/s0_prepare.py` | 校验原音频是否为 16-bit PCM，并派生一份 `16kHz` 单声道推理副轨（不改动原音频时长） | 不需要（纯 CPU） | `stages/infer_16k_mono.wav`、`stages/s0_meta.json`、`stages/s0.log` |
 | `s1` | `src/pipelines/s1_clean_dsp.py` | 零漂移压制静音缝爆破音 + 软拐点限幅 + 按字幕粗筛停顿/语速/高危多音字 + 自动切好试听短切片 | 不需要（纯 CPU） | `clean_master.wav`、`clips/*.wav`、`stages/s1_result.json`、`stages/s1.log` |
 | `s2` | `src/pipelines/s2_align_events.py` | 字级强制对齐（剔除句尾静音算真实语速）+ 转写与事件检测 + 自然度 MOS 评分 | 需要（`Qwen3-ForcedAligner-0.6B`、`SenseVoiceSmall`、`UTMOS-PyTorch`） | `stages/s2_result.json`、`stages/s2.log` |
 | `s3` | `src/pipelines/s3_polyphone_gop.py` | 不给字幕先验，盲提多音字切片的 IPA 音素，供比对是否错读 | 需要（`wav2vec2-espeak-ipa`） | `stages/s3_result.json`、`stages/s3.log` |

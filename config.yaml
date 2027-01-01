@@ -48,6 +48,7 @@ models:
     local_dir: "qwen3-forced-aligner-0.6b"
   sensevoice:
     local_dir: "sensevoice-small"
+    batch_size: 16
   utmos:
     local_dir: "utmos-pytorch"
   wav2vec2_ipa:
@@ -56,7 +57,8 @@ models:
     # 可切换为 minicpm-o-4_5 做黄金集 A/B 对比
     local_dir: "qwen2.5-omni-7b-awq"
     backend: "transformers"  # transformers | vllm
-    max_new_tokens: 256
+    batch_size: 4
+    max_new_tokens: 192
     # 仅对算法风险分 >= 该阈值的条目送入 Omni 复审（设 0.0 即全量听审，消除待听审）
     min_algo_score_for_omni: 0.0
 

@@ -15,10 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-
-def fmt_ts(sec: float) -> str:
-    m = int(sec // 60)
-    return f"{m:02d}:{sec - m * 60:06.3f}"
+from src.utils.formatting import fmt_ts
 
 
 def parse_srt(path: Optional[str]) -> List[Tuple[int, float, float, str]]:
@@ -126,7 +123,8 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
         x = data
         mono = data
 
-    hop = int((dc.get("hop_ms", 10) / 1000.0) * sr)
+    hop_ms = float(dc.get("hop_ms", 10))
+    hop = int((hop_ms / 1000.0) * sr)
     nf = len(mono) // hop
     grid = mono[: nf * hop].reshape(nf, hop)
     pk = np.abs(grid).max(axis=1)
@@ -140,8 +138,8 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
     min_pk = dc.get("min_pop_peak", 0.0055)
     max_pk = dc.get("max_pop_peak", 0.060)
     max_rms = dc.get("max_pop_rms", 0.018)
-    l_bins = max(1, int(round(dc.get("left_silence_ms", 100) / dc.get("hop_ms", 10))))
-    r_bins = max(1, int(round(dc.get("right_silence_ms", 80) / dc.get("hop_ms", 10))))
+    l_bins = max(1, int(round(dc.get("left_silence_ms", 100) / hop_ms)))
+    r_bins = max(1, int(round(dc.get("right_silence_ms", 80) / hop_ms)))
 
     pops = []
     i = 0
@@ -150,7 +148,7 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
             j = i
             while j < nf and act[j]:
                 j += 1
-            dur_ms = (j - i) * dc.get("hop_ms", 10)
+            dur_ms = int(round((j - i) * hop_ms))
             max_p = float(pk[i:j].max())
             max_r = float(rms[i:j].max())
             if dur_ms <= max_pop_ms and min_pk <= max_p <= max_pk and max_r <= max_rms:
@@ -158,7 +156,7 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
                 r_q = (j + r_bins <= nf) and bool(np.all(rms[j : j + r_bins] < 0.0018))
                 near_dz = (j + 30 <= nf) and (int(np.sum(pk[j : j + 35] < 0.0006)) >= 25)
                 if (l_q and r_q) or (l_q and near_dz):
-                    pops.append((i * 0.010, j * 0.010, dur_ms, max_p, max_r))
+                    pops.append((i * hop_ms / 1000.0, j * hop_ms / 1000.0, dur_ms, max_p, max_r))
             i = j
         else:
             i += 1
@@ -213,7 +211,7 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
     cues = parse_srt(srt_in)
     mid_pauses, rates, poly_hits = [], [], []
     if cues:
-        min_pause_bins = int(round(dc.get("min_pause_ms", 320) / 10.0))
+        min_pause_bins = int(round(dc.get("min_pause_ms", 320) / hop_ms))
         rel_min, rel_max = dc.get("pause_rel_min", 0.20), dc.get("pause_rel_max", 0.82)
         for idx, t0, t1, txt in cues:
             if " " in txt.strip():
@@ -241,7 +239,7 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
                     cur = 0
             rel_pos = (best_pos - sp[0]) / max(1, sp[-1] - sp[0])
             if best_len >= min_pause_bins and rel_min <= rel_pos <= rel_max:
-                mid_pauses.append((best_len * 10, idx, t0, t1, rel_pos, txt))
+                mid_pauses.append((int(round(best_len * hop_ms)), idx, t0, t1, rel_pos, txt))
         mid_pauses.sort(reverse=True)
 
         for idx, t0, t1, txt in cues:

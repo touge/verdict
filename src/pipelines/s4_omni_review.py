@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -280,7 +281,115 @@ def run_stage4(job_dir: str, cfg: dict):
             ).eval()
 
             tmp_dir = os.path.join(job_dir, "tmp_omni")
-            reviewed = 0
+            batch_size = max(1, int(omni_cfg.get("batch_size", 4)))
+            max_new_tok = int(omni_cfg.get("max_new_tokens", 160))
+            processor.tokenizer.padding_side = "left"
+
+            def _ask_batch(pairs: list) -> list:
+                """批量调用 thinker.generate（贪婪解码 + 左填充），显存不足时自动退回单条。"""
+                convs = [
+                    [{
+                        "role": "user",
+                        "content": [
+                            {"type": "audio", "audio": audio_p},
+                            {"type": "text", "text": pr},
+                        ],
+                    }]
+                    for audio_p, pr in pairs
+                ]
+                texts = [
+                    processor.apply_chat_template(c, add_generation_prompt=True, tokenize=False)
+                    for c in convs
+                ]
+                audios, images, videos = process_mm_info(convs, use_audio_in_video=False)
+                inputs = processor(
+                    text=texts,
+                    audio=audios,
+                    images=images or None,
+                    videos=videos or None,
+                    return_tensors="pt",
+                    padding=True,
+                ).to(model.device)
+                with torch.no_grad():
+                    out_ids = model.thinker.generate(
+                        **inputs,
+                        max_new_tokens=max_new_tok,
+                    )
+                gen = out_ids[:, inputs.input_ids.shape[1]:]
+                return processor.batch_decode(gen, skip_special_tokens=True)
+
+            def _ask(audio_p: str, pr: str) -> str:
+                return _ask_batch([(audio_p, pr)])[0]
+
+            def _recheck_polyphone_word(it: dict, clip_path: str, metrics: dict) -> bool:
+                """对未对齐或疑似 -uan/-uang 拼写幻觉的多音字，用 target_span_sec 紧窗再盲听复核一次。"""
+                t_span = metrics.get("target_span_sec")
+                if not (isinstance(t_span, list) and len(t_span) == 2 and t_span[1] > t_span[0]):
+                    return False
+                tw = it.get("target_word") or ""
+                tw_audio = _trim_clip(
+                    clip_path,
+                    os.path.join(tmp_dir, f"{it.get('id', 'poly')}_word.wav"),
+                    float(t_span[0]),
+                    float(t_span[1]),
+                    pad_pre=0.12,
+                    pad_post=0.12,
+                )
+                tw_prompt = (
+                    "请只按你实际听到的发音，将这段短音频里的词语逐字写成带声调符号（ā á ǎ à）的汉语拼音，用空格分隔。"
+                    '请严格只输出 JSON：{"heard_word_pinyin":"带声调拼音","note":"无或简短异常"}'
+                )
+                tw_parsed = _extract_json(_ask(tw_audio, tw_prompt))
+                tw_py = tw_parsed.get("heard_word_pinyin", "")
+                metrics["omni_target_word_pinyin"] = tw_py
+                tw_tokens = [t.strip() for t in re.split(r"[\s,.;，。；、/]+", tw_py) if t.strip()]
+                tw_han = re.findall(r"[\u4e00-\u9fff]", tw)
+                if len(tw_tokens) < len(tw_han):
+                    tw_tokens = _split_sticky_pinyin(tw_tokens, len(tw_han))
+                t_char = metrics.get("char") or ""
+                heard_c = ""
+                if len(tw_tokens) == len(tw_han) and t_char in tw_han:
+                    heard_c = tw_tokens[tw_han.index(t_char)].lower()
+                elif len(tw_tokens) > len(tw_han) and t_char in tw_han and len(tw_han) >= 2:
+                    # 紧窗偶尔带进前后邻字（如 "chū xuán zhuǎn"），用同词另一字的拼音作锚点定位
+                    from pypinyin import Style, pinyin as _py  # type: ignore
+
+                    tw_bases = [_strip_tone(p[0]) for p in _py("".join(tw_han), style=Style.NORMAL)]
+                    tok_bases = [_strip_tone(tk) for tk in tw_tokens]
+                    c_idx = tw_han.index(t_char)
+                    anchor_i = 0 if c_idx > 0 else 1
+                    anchor_base = tw_bases[anchor_i]
+                    cand_pos = [
+                        p + (c_idx - anchor_i)
+                        for p, tb in enumerate(tok_bases)
+                        if tb == anchor_base and 0 <= p + (c_idx - anchor_i) < len(tw_tokens)
+                    ]
+                    if len(cand_pos) == 1:
+                        heard_c = tw_tokens[cand_pos[0]].lower()
+                if heard_c:
+                    _, exp_py = _expected_char_pinyin(it.get("subtitle") or "", tw, t_char)
+                    it["heard_pinyin"] = heard_c
+                    has_t = any(ch in _TONE_MARKS for ch in tw_py)
+                    if not exp_py:
+                        it["verdict"] = "yellow"
+                        it["reason"] = f"目标词盲听为 {tw_py}，待人工复核"
+                    elif _strip_tone(heard_c) != _strip_tone(exp_py):
+                        it["verdict"] = "red"
+                        it["reason"] = f"目标词紧窗盲听为 {heard_c}（全词 {tw_py}），预期 {exp_py}"
+                    elif not has_t:
+                        it["verdict"] = "yellow"
+                        it["reason"] = f"目标词紧窗声韵母吻合（{tw_py}），盲听未标声调，预期 {exp_py}"
+                    elif heard_c == exp_py.lower():
+                        it["verdict"] = "green"
+                        it["reason"] = f"目标词紧窗实测 {heard_c}（全词 {tw_py}），与预期一致"
+                    else:
+                        it["verdict"] = "yellow"
+                        it["reason"] = f"目标词紧窗声调偏差：{heard_c} / 预期 {exp_py}（全词 {tw_py}）"
+                    return True
+                return False
+
+            # 先预处理所有待审项并按估算音频时长排序，减少批内 padding 浪费
+            work_items = []
             for it in targets:
                 clip_rel = it.get("clip_relpath")
                 if not clip_rel:
@@ -292,7 +401,7 @@ def run_stage4(job_dir: str, cfg: dict):
                 metrics = it.get("metrics") or {}
                 infer_audio = clip_path
 
-                # 多音字优先按 ForcedAligner 的句界精切，剔除前后 0.8s 缓冲串进来的邻句字音
+                # 多音字/发音疑点优先按 ForcedAligner 句界精切，剔除前后 0.8s 缓冲串音
                 if cat in ("polyphone", "pronunciation"):
                     sp0 = metrics.get("speech_start_sec")
                     sp1 = metrics.get("speech_end_sec")
@@ -316,131 +425,98 @@ def run_stage4(job_dir: str, cfg: dict):
                     prompt = (
                         "请仔细听这段中文音频，只按你实际听到的发音，忠实逐字写出你听到的汉字内容"
                         "（若有读不准或怪异音节请用括号写出实际听到的拼音）。不要脑补润色。"
-                        '请严格只输出 JSON：{"heard_text":"你实际听到的内容","note":"简短说明"}'
+                        '请严格只输出 JSON：{"heard_text":"你实际听到的内容","note":"无或简短异常"}'
                     )
 
-                def _ask(audio_p: str, pr: str) -> str:
-                    conv = [{
-                        "role": "user",
-                        "content": [
-                            {"type": "audio", "audio": audio_p},
-                            {"type": "text", "text": pr},
-                        ],
-                    }]
-                    text = processor.apply_chat_template(conv, add_generation_prompt=True, tokenize=False)
-                    audios, images, videos = process_mm_info(conv, use_audio_in_video=False)
-                    inputs = processor(text=text, audio=audios, images=images, videos=videos, return_tensors="pt", padding=True).to(model.device)
-                    with torch.no_grad():
-                        # 仅调用 thinker 理解端生成文字裁决，不走 talker/code2wav 发声链路
-                        out_ids = model.thinker.generate(**inputs, max_new_tokens=int(omni_cfg.get("max_new_tokens", 256)))
-                    return processor.batch_decode(out_ids[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0]
+                try:
+                    size_hint = os.path.getsize(infer_audio)
+                except OSError:
+                    size_hint = 0
+                work_items.append((size_hint, it, clip_path, infer_audio, prompt, cat, metrics))
 
-                reply = _ask(infer_audio, prompt)
-                parsed = _extract_json(reply)
-                if cat == "polyphone":
-                    heard_full = parsed.get("heard_sentence_pinyin", reply[:160])
-                    note = parsed.get("note", "已完成盲听")
-                    _grade_polyphone(it, heard_full, note)
-                    # 若整句精切后音节数仍未对齐，改用 target_span_sec 目标词紧窗再盲听复核一次
-                    t_span = metrics.get("target_span_sec")
-                    if (
-                        "未对齐" in (it.get("reason") or "")
-                        and isinstance(t_span, list)
-                        and len(t_span) == 2
-                        and t_span[1] > t_span[0]
-                    ):
-                        tw = it.get("target_word") or ""
-                        tw_audio = _trim_clip(
-                            clip_path,
-                            os.path.join(tmp_dir, f"{it.get('id', 'poly')}_word.wav"),
-                            float(t_span[0]),
-                            float(t_span[1]),
-                            pad_pre=0.12,
-                            pad_post=0.12,
-                        )
-                        tw_prompt = (
-                            "请只按你实际听到的发音，将这段短音频里的词语逐字写成带声调符号（ā á ǎ à）的汉语拼音，用空格分隔。"
-                            '请严格只输出 JSON：{"heard_word_pinyin":"带声调拼音","note":"简短说明"}'
-                        )
-                        tw_parsed = _extract_json(_ask(tw_audio, tw_prompt))
-                        tw_py = tw_parsed.get("heard_word_pinyin", "")
-                        tw_tokens = [t.strip() for t in re.split(r"[\s,.;，。；、/]+", tw_py) if t.strip()]
-                        tw_han = re.findall(r"[\u4e00-\u9fff]", tw)
-                        t_char = metrics.get("char") or ""
-                        if len(tw_tokens) == len(tw_han) and t_char in tw_han:
-                            c_idx = tw_han.index(t_char)
-                            _, exp_py = _expected_char_pinyin(it.get("subtitle") or "", tw, t_char)
-                            heard_c = tw_tokens[c_idx].lower()
-                            it["heard_pinyin"] = heard_c
-                            metrics["omni_target_word_pinyin"] = tw_py
-                            has_t = any(ch in _TONE_MARKS for ch in tw_py)
-                            if not exp_py:
-                                it["verdict"] = "yellow"
-                                it["reason"] = f"目标词盲听为 {tw_py}，待人工复核"
-                            elif _strip_tone(heard_c) != _strip_tone(exp_py):
-                                it["verdict"] = "red"
-                                it["reason"] = f"目标词紧窗盲听为 {heard_c}（全词 {tw_py}），预期 {exp_py}"
-                            elif not has_t:
-                                it["verdict"] = "yellow"
-                                it["reason"] = f"目标词紧窗声韵母吻合（{tw_py}），盲听未标声调，预期 {exp_py}"
-                            elif heard_c == exp_py.lower():
-                                it["verdict"] = "green"
-                                it["reason"] = f"目标词紧窗实测 {heard_c}（全词 {tw_py}），与预期一致"
-                            else:
-                                it["verdict"] = "yellow"
-                                it["reason"] = f"目标词紧窗声调偏差：{heard_c} / 预期 {exp_py}（全词 {tw_py}）"
-                elif cat == "pronunciation":
-                    # 双路独立交叉比对：SenseVoice + Omni 纯盲听；两路都异常才标 red！
-                    from pypinyin import Style, pinyin as _py  # type: ignore
+            # 按类别分组并按音频大小排序，避免不同 prompt 混批且减少 padding 浪费
+            work_items.sort(key=lambda x: (x[5], x[0]))
+            total_t = max(1, len(work_items))
+            reviewed = 0
 
-                    heard_txt = str(parsed.get("heard_text", "") or "").strip()
-                    note = str(parsed.get("note", "") or "").strip()
-                    metrics["omni_blind_text"] = heard_txt
-                    it["heard_pinyin"] = heard_txt[:40] if heard_txt else None
-                    tw = str(it.get("target_word") or "")
-                    sub_txt = str(it.get("subtitle") or "")
-                    sv_txt = str(metrics.get("sensevoice_text") or "")
-                    # 用目标词无调拼音序列精确子序列核对（绝不能拼成字符串做 in，否则 "xi" 会误命中 "xing"！）
-                    tw_han = "".join(re.findall(r"[\u4e00-\u9fff]", tw))
-                    heard_han = "".join(re.findall(r"[\u4e00-\u9fff]", heard_txt))
-                    tw_list = [p[0].lower() for p in _py(tw_han, style=Style.NORMAL)] if tw_han else []
-                    heard_list = [p[0].lower() for p in _py(heard_han, style=Style.NORMAL)] if heard_han else []
-                    omni_has_target = bool(
-                        tw_list
-                        and len(heard_list) >= len(tw_list)
-                        and any(
-                            heard_list[k : k + len(tw_list)] == tw_list
-                            for k in range(len(heard_list) - len(tw_list) + 1)
+            for b0 in range(0, len(work_items), batch_size):
+                batch = work_items[b0 : b0 + batch_size]
+                pairs = [(x[3], x[4]) for x in batch]
+                try:
+                    replies = _ask_batch(pairs)
+                except Exception as e:
+                    print(f"[s4] Omni batch fallback to single ({type(e).__name__}: {e})", flush=True)
+                    replies = []
+                    for ap_i, pr_i in pairs:
+                        replies.append(_ask(ap_i, pr_i))
+
+                for (_, it, clip_path, _, _, cat, metrics), reply in zip(batch, replies):
+                    parsed = _extract_json(reply)
+                    if cat == "polyphone":
+                        heard_full = parsed.get("heard_sentence_pinyin", reply[:160])
+                        note = parsed.get("note", "已完成盲听")
+                        _grade_polyphone(it, heard_full, note)
+                        # 未对齐 或 疑似 -uan/-uang 拼写幻觉（如 zhuan 误拼成 zhuang），用紧窗复核一次
+                        exp_base = _strip_tone(metrics.get("expected_pinyin") or "")
+                        heard_base = _strip_tone(it.get("heard_pinyin") or "")
+                        suspect_nasal_typo = bool(
+                            it.get("verdict") == "red"
+                            and exp_base.endswith("uan")
+                            and heard_base == exp_base + "g"
                         )
-                    )
-                    algo_sc = float(it.get("algo_score") or 0.0)
-                    if omni_has_target and algo_sc < 7.5:
-                        # SenseVoice 单路轻抖动，Omni 纯盲听能正确听到目标词 -> 降噪为 green/yellow
-                        it["verdict"] = "green"
-                        it["reason"] = f"Omni 盲听命中原词「{tw}」，判断为 ASR 单路抖动（{note or '可复听抽查'}）"
-                    elif not omni_has_target:
-                        # 两路独立模型都未听出目标词 -> 实锤高危 red！
-                        it["verdict"] = "red"
-                        it["reason"] = f"双路实锤：ASR 听成「{sv_txt}」，Omni 盲听「{heard_txt}」（预期「{sub_txt}」中「{tw}」读音）"
+                        if "未对齐" in (it.get("reason") or "") or suspect_nasal_typo:
+                            _recheck_polyphone_word(it, clip_path, metrics)
+                    elif cat == "pronunciation":
+                        # 双路独立交叉比对：SenseVoice + Omni 纯盲听；两路都异常才标 red！
+                        from pypinyin import Style, pinyin as _py  # type: ignore
+
+                        heard_txt = str(parsed.get("heard_text", "") or "").strip()
+                        note = str(parsed.get("note", "") or "").strip()
+                        metrics["omni_blind_text"] = heard_txt
+                        it["heard_pinyin"] = heard_txt[:40] if heard_txt else None
+                        tw = str(it.get("target_word") or "")
+                        sub_txt = str(it.get("subtitle") or "")
+                        sv_txt = str(metrics.get("sensevoice_text") or "")
+                        # 用目标词无调拼音序列精确子序列核对（绝不能拼成字符串做 in，否则 "xi" 会误命中 "xing"！）
+                        tw_han = "".join(re.findall(r"[\u4e00-\u9fff]", tw))
+                        heard_han = "".join(re.findall(r"[\u4e00-\u9fff]", heard_txt))
+                        tw_list = [p[0].lower() for p in _py(tw_han, style=Style.NORMAL)] if tw_han else []
+                        heard_list = [p[0].lower() for p in _py(heard_han, style=Style.NORMAL)] if heard_han else []
+                        omni_has_target = bool(
+                            tw_list
+                            and len(heard_list) >= len(tw_list)
+                            and any(
+                                heard_list[k : k + len(tw_list)] == tw_list
+                                for k in range(len(heard_list) - len(tw_list) + 1)
+                            )
+                        )
+                        algo_sc = float(it.get("algo_score") or 0.0)
+                        if omni_has_target and algo_sc < 7.5:
+                            # SenseVoice 单路轻抖动，Omni 纯盲听能正确听到目标词 -> 降噪为 green
+                            it["verdict"] = "green"
+                            it["reason"] = f"Omni 盲听命中原词「{tw}」，判断为 ASR 单路抖动（{note or '可复听抽查'}）"
+                        elif not omni_has_target:
+                            # 两路独立模型都未听出目标词 -> 实锤高危 red！
+                            it["verdict"] = "red"
+                            it["reason"] = f"双路实锤：ASR 听成「{sv_txt}」，Omni 盲听「{heard_txt}」（预期「{sub_txt}」中「{tw}」读音）"
+                        else:
+                            # algo_sc >= 7.5（如 ASR 出现字母崩溃等重度异常），即便 Omni 脑补了也标 yellow 提醒复听
+                            it["verdict"] = "yellow"
+                            it["reason"] = f"ASR 重度异常但 Omni 疑似脑补还原「{tw}」，建议复听确认（ASR：「{sv_txt}」）"
                     else:
-                        # algo_sc >= 7.5（如 ASR 出现字母崩溃等重度异常），即便 Omni 脑补了也标 yellow 提醒复听
-                        it["verdict"] = "yellow"
-                        it["reason"] = f"ASR 重度异常但 Omni 疑似脑补还原「{tw}」，建议复听确认（ASR：「{sv_txt}」）"
-                else:
-                    v = parsed.get("verdict")
-                    if v in ("green", "yellow", "red"):
-                        it["verdict"] = v
-                    if cat == "pronunciation" and parsed.get("heard"):
-                        it["heard_pinyin"] = str(parsed["heard"])
-                    if parsed.get("reason"):
-                        it["reason"] = parsed["reason"]
-                reviewed += 1
-                total_t = max(1, len(targets))
+                        v = parsed.get("verdict")
+                        if v in ("green", "yellow", "red"):
+                            it["verdict"] = v
+                        if parsed.get("reason"):
+                            it["reason"] = parsed["reason"]
+                    reviewed += 1
+
                 print(
                     f"VERDICT_PROGRESS {json.dumps({'fraction': 0.15 + 0.85 * reviewed / total_t, 'message': f'Qwen2.5-Omni 听审中 ({reviewed}/{total_t})', 'current_chunk': reviewed, 'total_chunks': total_t}, ensure_ascii=False)}",
                     flush=True,
                 )
-            notes["omni_reviewer"] = f"Qwen2.5-Omni Thinker 已完成 {reviewed}/{len(targets)} 条切片终审"
+            notes["omni_reviewer"] = f"Qwen2.5-Omni Thinker 已完成 {reviewed}/{len(targets)} 条切片终审（batch={batch_size}）"
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         except Exception as e:
             notes["omni_reviewer"] = f"调用失败（已跳过）：{type(e).__name__}: {e}"
 

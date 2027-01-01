@@ -19,8 +19,9 @@ def _resample_linear(mono: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
 
 
 def run_prepare(wav_in: str, job_dir: str, ffmpeg_bin: str = "ffmpeg") -> dict:
-    os.makedirs(job_dir, exist_ok=True)
-    infer_wav = os.path.join(job_dir, "infer_16k_mono.wav")
+    stages_dir = os.path.join(job_dir, "stages")
+    os.makedirs(stages_dir, exist_ok=True)
+    infer_wav = os.path.join(stages_dir, "infer_16k_mono.wav")
 
     with wave.open(wav_in, "rb") as w:
         p = w.getparams()
@@ -60,8 +61,6 @@ def run_prepare(wav_in: str, job_dir: str, ffmpeg_bin: str = "ffmpeg") -> dict:
         "duration_sec": round(p.nframes / p.framerate, 6),
         "resample_backend": "ffmpeg" if used_ffmpeg else "numpy_linear_fallback",
     }
-    stages_dir = os.path.join(job_dir, "stages")
-    os.makedirs(stages_dir, exist_ok=True)
     out_json = os.path.join(stages_dir, "s0_meta.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)

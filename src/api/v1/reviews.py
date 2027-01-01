@@ -94,6 +94,20 @@ def create_audio_review(
         default=None, description="是否导出疑点试听切片（默认 true；跑 s2/s3/s4 请保持 true）"
     ),
 ):
+    # 先校验全部参数，避免校验失败时在 tasks/ 下残留空目录
+    if wav is None and not (wav_path and os.path.isfile(wav_path)):
+        raise HTTPException(status_code=400, detail="请上传 wav 文件或提供有效的服务端 wav_path")
+    if srt is None and srt_path and not os.path.isfile(srt_path):
+        raise HTTPException(status_code=400, detail=f"指定的 srt_path 不存在：{srt_path}")
+
+    valid_stages = {"s0", "s1", "s2", "s3", "s4"}
+    stage_list = [s.strip() for s in stages.split(",") if s.strip()] if stages else list(DEFAULT_STAGES)
+    invalid = [s for s in stage_list if s not in valid_stages]
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"不支持的阶段：{invalid}（可选 s0,s1,s2,s3,s4）")
+    if "s1" not in stage_list:
+        raise HTTPException(status_code=400, detail="stages 必须包含 s1")
+
     task_id = uuid.uuid4().hex[:12]
     job_dir = os.path.join(TASKS_DIR, task_id)
     os.makedirs(job_dir, exist_ok=True)
@@ -102,20 +116,16 @@ def create_audio_review(
         in_wav = os.path.join(job_dir, "input.wav")
         with open(in_wav, "wb") as f:
             shutil.copyfileobj(wav.file, f, length=8 * 1024 * 1024)
-    elif wav_path and os.path.isfile(wav_path):
-        in_wav = os.path.abspath(wav_path)
     else:
-        raise HTTPException(status_code=400, detail="请上传 wav 文件或提供有效的服务端 wav_path")
+        in_wav = os.path.abspath(wav_path)  # type: ignore[arg-type]
 
     in_srt = None
     if srt is not None:
         in_srt = os.path.join(job_dir, "input.srt")
         with open(in_srt, "wb") as f:
             shutil.copyfileobj(srt.file, f, length=1024 * 1024)
-    elif srt_path and os.path.isfile(srt_path):
+    elif srt_path:
         in_srt = os.path.abspath(srt_path)
-
-    stage_list = [s.strip() for s in stages.split(",") if s.strip()] if stages else list(DEFAULT_STAGES)
 
     if min_algo_score_for_omni is not None or export_clips is not None:
         job_cfg = copy.deepcopy(CFG)
@@ -181,6 +191,8 @@ def get_review_result(
             "message": job["message"],
         }
     res_path = os.path.join(job["job_dir"], "result.json")
+    if not os.path.isfile(res_path):
+        raise HTTPException(status_code=404, detail="result file not found")
     with open(res_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     data["status"] = "done"

@@ -32,7 +32,7 @@ def main():
         job_dir=job_dir,
         config_path=args.config,
         stages=stages,
-        on_status=lambda st, msg: print(f"[{st}] {msg}"),
+        on_status=lambda st, msg, **_kw: print(f"[{st}] {msg}"),
     )
     print(f"\nALL DONE | task_id={res.task_id}")
     print(f"  clean_wav : {res.summary.clean_wav} (zero_drift={res.summary.zero_drift})")

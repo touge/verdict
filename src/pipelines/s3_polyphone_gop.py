@@ -1,4 +1,4 @@
-"""Stage 3（独立子进程）：中文多音字音素盲测（wav2vec2-xlsr-53-espeak-cv-ft / mandarin_mfa）。
+"""Stage 3（独立子进程）：中文多音字音素盲测（wav2vec2-xlsr-53-espeak-cv-ft）。
 
 目标：不给模型看字幕文本先验，直接从音频盲提 IPA 音素串并附着在 metrics.blind_ipa 中，
 供 Stage 4 或人工比对预期拼音（expected_pinyin）。

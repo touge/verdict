@@ -103,23 +103,21 @@ def run_pipeline_serial(
     }
 
     ranges = _stage_ranges(stages)
+    if "s1" not in stages:
+        raise ValueError("执行阶段必须包含 s1（报告汇总依赖 stages/s1_result.json）")
     executed = []
 
     def _emit(status_code: str, msg: str, progress: Optional[int] = None, stage: Optional[str] = None, current_chunk: Optional[int] = None, total_chunks: Optional[int] = None):
         if not on_status:
             return
-        try:
-            on_status(
-                status_code,
-                msg,
-                progress=progress,
-                stage=stage,
-                current_chunk=current_chunk,
-                total_chunks=total_chunks,
-            )
-        except TypeError:
-            # 兼容只接收 (st, msg) 两个参数的调用方（如 run_cli.py）
-            on_status(status_code, msg)
+        on_status(
+            status_code,
+            msg,
+            progress=progress,
+            stage=stage,
+            current_chunk=current_chunk,
+            total_chunks=total_chunks,
+        )
 
     for st in stages:
         if st not in stage_cmds:
@@ -412,8 +410,8 @@ class InMemoryQueueWorker:
                     if entry.stat().st_mtime < cutoff:
                         shutil.rmtree(entry.path, ignore_errors=True)
                         removed_dirs += 1
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"[Cleanup] skip {entry.path}: {e}", flush=True)
         return {"removed_dirs": removed_dirs, "removed_jobs": removed_jobs, "retention_hours": retention_hours}
 
     def _update(
