@@ -43,6 +43,7 @@ PROMPT_TEMPLATES = {
 POLYPHONE_EXPECTED_OVERRIDE = {
     "地壳": {"壳": "qiào"},
     "外壳": {"壳": "ké"},
+    "旋转": {"转": "zhuǎn"},
     "露出": {"露": "lù"},
     "露出来": {"露": "lù"},
     "露在": {"露": "lù"},
@@ -52,6 +53,13 @@ POLYPHONE_EXPECTED_OVERRIDE = {
     "模样": {"模": "mú"},
     "模板": {"模": "mú"},
     "调转": {"调": "diào"},
+}
+
+# 现代口语与书面语并存的合法变读（如“露出”读 lòu/lù 均属常见规范读法，避免误报必改）
+POLYPHONE_ACCEPTED_VARIANTS = {
+    "露出": {"露": ("lù", "lòu")},
+    "露出来": {"露": ("lù", "lòu")},
+    "露在": {"露": ("lù", "lòu")},
 }
 
 _TONE_MARKS = set("āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ")
@@ -157,21 +165,24 @@ def _grade_polyphone(it: dict, heard_sentence_pinyin: str, note: str):
     heard = tokens[idx].lower()
     it["heard_pinyin"] = heard
     exp_l = expected.lower()
+    variants = tuple(v.lower() for v in POLYPHONE_ACCEPTED_VARIANTS.get(target_word, {}).get(target_char, (exp_l,)))
+    if exp_l not in variants:
+        variants = (exp_l,) + variants
     heard_base = _strip_tone(heard)
-    exp_base = _strip_tone(exp_l)
+    valid_bases = {_strip_tone(v) for v in variants}
 
-    if heard_base != exp_base:
+    if heard_base not in valid_bases:
         it["verdict"] = "red"
-        it["reason"] = f"实测疑似错读为 {heard}，预期 {exp_l}（{note}）"
+        it["reason"] = f"实测疑似错读为 {heard}，预期 {' / '.join(variants)}（{note}）"
     elif not has_tone:
         it["verdict"] = "yellow"
-        it["reason"] = f"声韵母吻合（{heard_base}），但盲听未标声调，建议复听确认（预期 {exp_l}）"
-    elif heard == exp_l:
+        it["reason"] = f"声韵母吻合（{heard_base}），但盲听未标声调，建议复听确认（预期 {' / '.join(variants)}）"
+    elif heard in variants:
         it["verdict"] = "green"
         it["reason"] = f"实测读音 {heard} 与预期一致（{note}）"
     else:
         it["verdict"] = "yellow"
-        it["reason"] = f"声韵母一致但声调偏差：实测 {heard} / 预期 {exp_l}（{note}）"
+        it["reason"] = f"声韵母一致但声调偏差：实测 {heard} / 预期 {' / '.join(variants)}（{note}）"
 
 
 def _resolve_model_dir(cfg: dict, sub_dir: str) -> str:
@@ -336,8 +347,8 @@ def run_stage4(job_dir: str, cfg: dict):
                     pad_post=0.12,
                 )
                 tw_prompt = (
-                    "请只按你实际听到的发音，将这段短音频里的词语逐字写成带声调符号（ā á ǎ à）的汉语拼音，用空格分隔。"
-                    '请严格只输出 JSON：{"heard_word_pinyin":"带声调拼音","note":"无或简短异常"}'
+                    "请只按你实际听到的发音，将这段短音频里的词语逐字写成**带声调符号**（ā á ǎ à ē é ě è ī í ǐ ì ō ó ǒ ò ū ú ǔ ù）的汉语拼音，用空格分隔，不要省略声调。"
+                    '示例：{"heard_word_pinyin":"cè liáng","note":"无"}。请严格只输出 JSON：{"heard_word_pinyin":"带声调拼音","note":"无或简短异常"}'
                 )
                 tw_parsed = _extract_json(_ask(tw_audio, tw_prompt))
                 tw_py = tw_parsed.get("heard_word_pinyin", "")
@@ -370,21 +381,25 @@ def run_stage4(job_dir: str, cfg: dict):
                     _, exp_py = _expected_char_pinyin(it.get("subtitle") or "", tw, t_char)
                     it["heard_pinyin"] = heard_c
                     has_t = any(ch in _TONE_MARKS for ch in tw_py)
+                    variants = tuple(v.lower() for v in POLYPHONE_ACCEPTED_VARIANTS.get(tw, {}).get(t_char, ()))
+                    if exp_py and exp_py.lower() not in variants:
+                        variants = (exp_py.lower(),) + variants
+                    valid_bases = {_strip_tone(v) for v in variants}
                     if not exp_py:
                         it["verdict"] = "yellow"
                         it["reason"] = f"目标词盲听为 {tw_py}，待人工复核"
-                    elif _strip_tone(heard_c) != _strip_tone(exp_py):
+                    elif _strip_tone(heard_c) not in valid_bases:
                         it["verdict"] = "red"
-                        it["reason"] = f"目标词紧窗盲听为 {heard_c}（全词 {tw_py}），预期 {exp_py}"
+                        it["reason"] = f"目标词紧窗盲听为 {heard_c}（全词 {tw_py}），预期 {' / '.join(variants)}"
                     elif not has_t:
                         it["verdict"] = "yellow"
-                        it["reason"] = f"目标词紧窗声韵母吻合（{tw_py}），盲听未标声调，预期 {exp_py}"
-                    elif heard_c == exp_py.lower():
+                        it["reason"] = f"目标词紧窗声韵母吻合（{tw_py}），盲听未标声调，预期 {' / '.join(variants)}"
+                    elif heard_c in variants:
                         it["verdict"] = "green"
                         it["reason"] = f"目标词紧窗实测 {heard_c}（全词 {tw_py}），与预期一致"
                     else:
                         it["verdict"] = "yellow"
-                        it["reason"] = f"目标词紧窗声调偏差：{heard_c} / 预期 {exp_py}（全词 {tw_py}）"
+                        it["reason"] = f"目标词紧窗声调偏差：{heard_c} / 预期 {' / '.join(variants)}（全词 {tw_py}）"
                     return True
                 return False
 
@@ -464,7 +479,8 @@ def run_stage4(job_dir: str, cfg: dict):
                             and exp_base.endswith("uan")
                             and heard_base == exp_base + "g"
                         )
-                        if "未对齐" in (it.get("reason") or "") or suspect_nasal_typo:
+                        reason_now = it.get("reason") or ""
+                        if "未对齐" in reason_now or "未标声调" in reason_now or suspect_nasal_typo:
                             _recheck_polyphone_word(it, clip_path, metrics)
                     elif cat == "pronunciation":
                         # 双路独立交叉比对：SenseVoice + Omni 纯盲听；两路都异常才标 red！
