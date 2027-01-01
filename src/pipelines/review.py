@@ -1,4 +1,4 @@
-"""Stage 4（独立子进程）：Qwen2.5-Omni-7B-AWQ（或 MiniCPM-o 4.5）疑难切片终审。
+"""阶段 review（独立子进程）：Qwen2.5-Omni-7B-AWQ（或 MiniCPM-o 4.5）疑难切片盲听终审。
 
 设计要点：
 - 只对疑难切片（或全部待审多音字）进行 3-10s 短音频听审，严禁喂整集 30 分钟长音频。
@@ -199,7 +199,7 @@ def _extract_json(text: str) -> dict:
 
 
 def _trim_clip(src_path: str, dst_path: str, t0: float, t1: float, pad_pre: float = 0.08, pad_post: float = 0.08) -> str:
-    """按 Stage 2 Qwen3-ForcedAligner 时间戳精切临时音频，避免前后邻句串字。"""
+    """按 analyze 阶段 Qwen3-ForcedAligner 时间戳精切临时音频，避免前后邻句串字。"""
     try:
         import soundfile as sf  # type: ignore
 
@@ -219,7 +219,7 @@ def _trim_clip(src_path: str, dst_path: str, t0: float, t1: float, pad_pre: floa
 def run_stage4(job_dir: str, cfg: dict):
     stages_dir = os.path.join(job_dir, "stages")
     prev_path = None
-    for cand in ("s3_result.json", "s2_result.json", "s1_result.json"):
+    for cand in ("analyze.json", "clean.json"):
         p = os.path.join(stages_dir, cand)
         if os.path.isfile(p):
             prev_path = p
@@ -445,7 +445,7 @@ def run_stage4(job_dir: str, cfg: dict):
                 try:
                     replies = _ask_batch(pairs)
                 except Exception as e:
-                    print(f"[s4] Omni batch fallback to single ({type(e).__name__}: {e})", flush=True)
+                    print(f"[review] Omni batch fallback to single ({type(e).__name__}: {e})", flush=True)
                     replies = []
                     for ap_i, pr_i in pairs:
                         replies.append(_ask(ap_i, pr_i))
@@ -522,9 +522,9 @@ def run_stage4(job_dir: str, cfg: dict):
 
     out = {"notes": notes, "issues": issues}
     os.makedirs(stages_dir, exist_ok=True)
-    with open(os.path.join(stages_dir, "s4_result.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(stages_dir, "review.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
-    print(f"S4 DONE | notes={json.dumps(notes, ensure_ascii=False)}")
+    print(f"REVIEW DONE | notes={json.dumps(notes, ensure_ascii=False)}")
 
 
 if __name__ == "__main__":

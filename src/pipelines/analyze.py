@@ -1,6 +1,6 @@
-"""Stage 2（独立子进程）：全片 SenseVoice 发音/吞字核对 + Qwen3-ForcedAligner-0.6B 字级对齐 + UTMOS 自然度评分。
+"""阶段 analyze（独立子进程）：全片 SenseVoice 发音/吞字核对 + Qwen3-ForcedAligner-0.6B 字级对齐 + UTMOS 自然度评分。
 
-退出进程即 100% 释放 CUDA 显存。若本地尚未下载权重，优雅跳过并在 s2_result.json 记录原因。
+退出进程即 100% 释放 CUDA 显存。若本地尚未下载权重，优雅跳过并在 stages/analyze.json 记录原因。
 """
 
 import argparse
@@ -284,8 +284,8 @@ def _find_target_span(aligned_items, target_word: str):
 
 def run_stage2(job_dir: str, cfg: dict):
     stages_dir = os.path.join(job_dir, "stages")
-    s1_path = os.path.join(stages_dir, "s1_result.json")
-    s0_path = os.path.join(stages_dir, "s0_meta.json")
+    s1_path = os.path.join(stages_dir, "clean.json")
+    s0_path = os.path.join(stages_dir, "prepare.json")
     with open(s1_path, "r", encoding="utf-8") as f:
         s1 = json.load(f)
     infer_wav = None
@@ -356,7 +356,7 @@ def run_stage2(job_dir: str, cfg: dict):
                             batch_size_s=300,
                         )
                     except Exception as e:
-                        print(f"[s2] SenseVoice batch fallback to single ({type(e).__name__}: {e})", flush=True)
+                        print(f"[analyze] SenseVoice batch fallback to single ({type(e).__name__}: {e})", flush=True)
                         batch_res = []
                         for x in chunk:
                             r = model.generate(input=x[4], language="zh", use_itn=False)
@@ -505,7 +505,7 @@ def run_stage2(job_dir: str, cfg: dict):
             if scores:
                 utmos_mean = round(sum(scores) / len(scores), 3)
                 notes["utmos"] = f"UTMOS 已评 {len(scores)} 条切片，自然度均值 {utmos_mean:.3f}（最低 {min(scores):.3f}）"
-                _emit_progress(1.0, f"Stage 2 完成（UTMOS 均值 {utmos_mean:.3f}）", len(scores), len(scores))
+                _emit_progress(1.0, f"语音分析完成（UTMOS 均值 {utmos_mean:.3f}）", len(scores), len(scores))
             else:
                 notes["utmos"] = f"未找到可评分切片（目录 {clips_dir}）"
         except Exception as e:
@@ -513,9 +513,9 @@ def run_stage2(job_dir: str, cfg: dict):
 
     out = {"utmos_mean": utmos_mean, "notes": notes, "issues": issues}
     os.makedirs(stages_dir, exist_ok=True)
-    with open(os.path.join(stages_dir, "s2_result.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(stages_dir, "analyze.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
-    print(f"S2 DONE | notes={json.dumps(notes, ensure_ascii=False)}")
+    print(f"ANALYZE DONE | notes={json.dumps(notes, ensure_ascii=False)}")
 
 
 if __name__ == "__main__":

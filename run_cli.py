@@ -16,7 +16,7 @@ def main():
     ap = argparse.ArgumentParser(description="评审（verdict）一期纯音频 CLI")
     ap.add_argument("--wav", required=True, help="输入 16-bit PCM WAV 路径")
     ap.add_argument("--srt", default=None, help="配对 SRT 字幕路径")
-    ap.add_argument("--stages", default="s0,s1,s2,s3,s4", help="逗号分隔阶段，如 s0,s1")
+    ap.add_argument("--stages", default="prepare,clean,analyze,review", help="逗号分隔阶段，如 prepare,clean")
     ap.add_argument("--task-id", default=None, help="自定义任务 ID（默认随机）")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.yaml"))
     args = ap.parse_args()

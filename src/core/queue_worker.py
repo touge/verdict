@@ -27,11 +27,10 @@ PROGRESS_PREFIX = "VERDICT_PROGRESS "
 
 # 各阶段默认权重（按实际耗时估算，运行子集时会动态归一化到 0~100）
 STAGE_WEIGHTS = {
-    "s0": 5.0,
-    "s1": 10.0,
-    "s2": 35.0,
-    "s3": 8.0,
-    "s4": 42.0,
+    "prepare": 2.0,
+    "clean": 3.0,
+    "analyze": 38.0,
+    "review": 57.0,
 }
 
 
@@ -95,16 +94,15 @@ def run_pipeline_serial(
     ffmpeg_bin = cfg.get("paths", {}).get("ffmpeg_bin", "ffmpeg")
 
     stage_cmds = {
-        "s0": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "s0_prepare.py"), "--wav", wav_in, "--job-dir", job_dir, "--ffmpeg", ffmpeg_bin], t_def),
-        "s1": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "s1_clean_dsp.py"), "--wav", wav_in, "--srt", srt_in or "", "--job-dir", job_dir, "--config", config_path], t_def),
-        "s2": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "s2_align_events.py"), "--job-dir", job_dir, "--config", config_path], t_def),
-        "s3": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "s3_polyphone_gop.py"), "--job-dir", job_dir, "--config", config_path], t_def),
-        "s4": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "s4_omni_review.py"), "--job-dir", job_dir, "--config", config_path], t_omni),
+        "prepare": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "prepare.py"), "--wav", wav_in, "--job-dir", job_dir, "--ffmpeg", ffmpeg_bin], t_def),
+        "clean": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "clean.py"), "--wav", wav_in, "--srt", srt_in or "", "--job-dir", job_dir, "--config", config_path], t_def),
+        "analyze": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "analyze.py"), "--job-dir", job_dir, "--config", config_path], t_def),
+        "review": ([sys.executable, "-u", os.path.join(ROOT, "src", "pipelines", "review.py"), "--job-dir", job_dir, "--config", config_path], t_omni),
     }
 
     ranges = _stage_ranges(stages)
-    if "s1" not in stages:
-        raise ValueError("执行阶段必须包含 s1（报告汇总依赖 stages/s1_result.json）")
+    if "clean" not in stages:
+        raise ValueError("执行阶段必须包含 clean（报告汇总依赖 stages/clean.json）")
     executed = []
 
     def _emit(status_code: str, msg: str, progress: Optional[int] = None, stage: Optional[str] = None, current_chunk: Optional[int] = None, total_chunks: Optional[int] = None):
@@ -214,14 +212,14 @@ def run_pipeline_serial(
 
     # 汇总各阶段产物
     stages_dir = os.path.join(job_dir, "stages")
-    with open(os.path.join(stages_dir, "s1_result.json"), "r", encoding="utf-8") as f:
+    with open(os.path.join(stages_dir, "clean.json"), "r", encoding="utf-8") as f:
         s1 = json.load(f)
     issues_raw = s1.get("issues", [])
     stage_notes: Dict[str, str] = {}
     utmos_mean = None
 
-    for st_name in ("s2", "s3", "s4"):
-        p = os.path.join(stages_dir, f"{st_name}_result.json")
+    for st_name in ("analyze", "review"):
+        p = os.path.join(stages_dir, f"{st_name}.json")
         if os.path.isfile(p):
             with open(p, "r", encoding="utf-8") as f:
                 data = json.load(f)

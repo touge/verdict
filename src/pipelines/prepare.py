@@ -1,4 +1,4 @@
-"""Stage 0：音频格式校验 + 派生 16kHz mono 推理副轨（不改动原始无损主轨）。"""
+"""阶段 prepare：音频格式校验 + 派生 16kHz mono 推理副轨（不改动原始无损主轨）。"""
 
 import argparse
 import json
@@ -26,7 +26,7 @@ def run_prepare(wav_in: str, job_dir: str, ffmpeg_bin: str = "ffmpeg") -> dict:
     with wave.open(wav_in, "rb") as w:
         p = w.getparams()
     if p.sampwidth != 2:
-        raise ValueError(f"Stage 1 需要 16-bit PCM WAV，当前 sampwidth={p.sampwidth}，请先转码。")
+        raise ValueError(f"clean 阶段需要 16-bit PCM WAV，当前 sampwidth={p.sampwidth}，请先转码。")
 
     used_ffmpeg = False
     if shutil.which(ffmpeg_bin):
@@ -61,10 +61,10 @@ def run_prepare(wav_in: str, job_dir: str, ffmpeg_bin: str = "ffmpeg") -> dict:
         "duration_sec": round(p.nframes / p.framerate, 6),
         "resample_backend": "ffmpeg" if used_ffmpeg else "numpy_linear_fallback",
     }
-    out_json = os.path.join(stages_dir, "s0_meta.json")
+    out_json = os.path.join(stages_dir, "prepare.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
-    print(f"S0 DONE | infer={infer_wav} | backend={meta['resample_backend']}")
+    print(f"PREPARE DONE | infer={infer_wav} | backend={meta['resample_backend']}")
     return meta
 
 

@@ -2,7 +2,7 @@ server:
   host: "0.0.0.0"
   port: 8765
   tasks_dir: "tasks"
-  default_stages: ["s0", "s1", "s2", "s3", "s4"]
+  default_stages: ["prepare", "clean", "analyze", "review"]
 
 api:
   # Bearer Token 鉴权（环境变量 VERDICT_API_TOKEN 优先级更高，对齐 IndexTTS-API / KamlPro）
@@ -51,8 +51,6 @@ models:
     batch_size: 16
   utmos:
     local_dir: "utmos-pytorch"
-  wav2vec2_ipa:
-    local_dir: "wav2vec2-espeak-ipa"
   omni_reviewer:
     # 可切换为 minicpm-o-4_5 做黄金集 A/B 对比
     local_dir: "qwen2.5-omni-7b-awq"

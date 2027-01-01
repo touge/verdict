@@ -30,7 +30,7 @@ class ReviewSubmitResponse(BaseModel):
 
 class KamlStatusData(BaseModel):
     task_id: str = Field(..., description="任务 ID")
-    stage: str = Field(..., description="内部阶段：queued / s0 / s1 / s2 / s3 / s4 / done / failed")
+    stage: str = Field(..., description="当前阶段：queued / prepare / clean / analyze / review / done / failed")
     progress: int = Field(..., description="0~100 进度百分比")
     current_chunk: Optional[int] = Field(None, description="当前子步骤序号（如扫描句数/听审条数）")
     total_chunks: Optional[int] = Field(None, description="子步骤总数")
@@ -53,7 +53,7 @@ class KamlStatusResponse(BaseModel):
 
 class ReviewStatusResponse(BaseModel):
     task_id: str = Field(..., description="任务唯一 ID")
-    status: str = Field(..., description="queued / running_s0..s4 / done / failed")
+    status: str = Field(..., description="queued / running_prepare..review / done / failed")
     progress: int = Field(..., description="0~100 进度百分比")
     message: str = Field(..., description="当前阶段说明或失败原因")
 

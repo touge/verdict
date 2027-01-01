@@ -1,4 +1,4 @@
-"""Stage 1：v3 零漂移波形清洗 + 软拐点限幅 + SRT 语感/扩展多音字粗筛 + 自动切片。"""
+"""阶段 clean：v3 零漂移波形清洗 + 软拐点限幅 + SRT 语感/扩展多音字粗筛 + 自动切片。"""
 
 import argparse
 import json
@@ -394,10 +394,10 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
     }
     stages_dir = os.path.join(job_dir, "stages")
     os.makedirs(stages_dir, exist_ok=True)
-    out_json = os.path.join(stages_dir, "s1_result.json")
+    out_json = os.path.join(stages_dir, "clean.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
-    print(f"S1 DONE | POPS={len(pops)} | ISSUES={len(issues)} | MATCH={params.nframes == out_frames}")
+    print(f"CLEAN DONE | POPS={len(pops)} | ISSUES={len(issues)} | MATCH={params.nframes == out_frames}")
     return payload
 
 

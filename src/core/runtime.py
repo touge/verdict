@@ -12,7 +12,7 @@ with open(CONFIG_PATH, "r", encoding="utf-8") as f:
     CFG = yaml.safe_load(f) or {}
 
 TASKS_DIR = os.path.join(ROOT, CFG.get("server", {}).get("tasks_dir", "tasks"))
-DEFAULT_STAGES = CFG.get("server", {}).get("default_stages", ["s0", "s1", "s2", "s3", "s4"])
+DEFAULT_STAGES = CFG.get("server", {}).get("default_stages", ["prepare", "clean", "analyze", "review"])
 
 # Bearer Token 鉴权：环境变量 VERDICT_API_TOKEN 优先于 config.yaml 的 api.token
 _env_token = os.environ.get("VERDICT_API_TOKEN", "").strip()

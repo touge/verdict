@@ -53,7 +53,7 @@ def _attach_urls(task_id: str, data: dict) -> dict:
         "```text\n"
         "wav_path                = D:/path/to/master_audio.wav   // 与上传 wav 二选一\n"
         "srt_path                = D:/path/to/master_subtitle.srt // 可选\n"
-        "stages                  = s0,s1,s2,s3,s4                // 可选，默认全流程（s1 必含）\n"
+        "stages                  = prepare,clean,analyze,review  // 可选，默认全流程（clean 必含）\n"
         "min_algo_score_for_omni = 0.0                           // 可选，0.0=全量听审\n"
         "export_clips            = true                          // 可选，是否生成可试听切片\n"
         "```\n\n"
@@ -64,7 +64,7 @@ def _attach_urls(task_id: str, data: dict) -> dict:
         '  "code": 0,\n'
         '  "message": "任务已入队",\n'
         '  "data": { "task_id": "a1b2c3d4e5f6" },\n'
-        '  "stages": ["s0", "s1", "s2", "s3", "s4"]\n'
+        '  "stages": ["prepare", "clean", "analyze", "review"]\n'
         "}\n"
         "```"
     ),
@@ -83,7 +83,7 @@ def create_audio_review(
         default=None, description="服务端本地 .srt 绝对路径（可选）"
     ),
     stages: Optional[str] = Form(
-        default=None, description="逗号分隔执行阶段，如 's0,s1' 或 's0,s1,s2,s3,s4'（s1 必含）"
+        default=None, description="逗号分隔执行阶段，如 'prepare,clean' 或 'prepare,clean,analyze,review'（clean 必含）"
     ),
     min_algo_score_for_omni: Optional[float] = Form(
         default=None,
@@ -92,7 +92,7 @@ def create_audio_review(
         description="仅对算法风险分 >= 该值的条目送入 Omni 听审（默认 0.0 全量听审）",
     ),
     export_clips: Optional[bool] = Form(
-        default=None, description="是否导出疑点试听切片（默认 true；跑 s2/s3/s4 请保持 true）"
+        default=None, description="是否导出疑点试听切片（默认 true；跑 analyze/review 请保持 true）"
     ),
 ):
     # 先校验全部参数，避免校验失败时在 tasks/ 下残留空目录
@@ -101,13 +101,13 @@ def create_audio_review(
     if srt is None and srt_path and not os.path.isfile(srt_path):
         raise HTTPException(status_code=400, detail=f"指定的 srt_path 不存在：{srt_path}")
 
-    valid_stages = {"s0", "s1", "s2", "s3", "s4"}
+    valid_stages = {"prepare", "clean", "analyze", "review"}
     stage_list = [s.strip() for s in stages.split(",") if s.strip()] if stages else list(DEFAULT_STAGES)
     invalid = [s for s in stage_list if s not in valid_stages]
     if invalid:
-        raise HTTPException(status_code=400, detail=f"不支持的阶段：{invalid}（可选 s0,s1,s2,s3,s4）")
-    if "s1" not in stage_list:
-        raise HTTPException(status_code=400, detail="stages 必须包含 s1")
+        raise HTTPException(status_code=400, detail=f"不支持的阶段：{invalid}（可选 prepare,clean,analyze,review）")
+    if "clean" not in stage_list:
+        raise HTTPException(status_code=400, detail="stages 必须包含 clean")
 
     task_id = uuid.uuid4().hex[:12]
     job_dir = os.path.join(TASKS_DIR, task_id)
