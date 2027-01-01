@@ -30,6 +30,7 @@ kaml_router = APIRouter(tags=["音频评审 v1"], dependencies=[Depends(verify_t
 def _attach_urls(task_id: str, data: dict) -> dict:
     data["clean_wav_url"] = f"/files/{task_id}/clean_master.wav"
     data["report_md_url"] = f"/files/{task_id}/report.md"
+    data["result_json_url"] = f"/files/{task_id}/result.json"
     for it in data.get("issues", []):
         if it.get("clip_relpath"):
             it["clip_url"] = f"/files/{task_id}/{it['clip_relpath']}"
@@ -234,6 +235,7 @@ def get_kaml_status(
             "file_url": f"/files/{task_id}/clean_master.wav" if done else None,
             "download_url": f"/files/{task_id}/clean_master.wav" if done else None,
             "report_url": f"/files/{task_id}/report.md" if done else None,
+            "result_json_url": f"/files/{task_id}/result.json" if done else None,
             "result_url": f"/v1/reviews/{task_id}/result" if done else None,
         },
     }

@@ -40,6 +40,7 @@ class KamlStatusData(BaseModel):
     file_url: Optional[str] = Field(None, description="清洗成品 WAV 相对路径（completed 时有值）")
     download_url: Optional[str] = Field(None, description="同 file_url（兼容 IndexTTS-API）")
     report_url: Optional[str] = Field(None, description="Markdown 报告相对路径（completed 时有值）")
+    result_json_url: Optional[str] = Field(None, description="result.json 静态文件下载相对路径（completed 时有值）")
     result_url: Optional[str] = Field(None, description="完整 JSON 结果接口相对路径（completed 时有值）")
 
 
@@ -104,3 +105,4 @@ class ReviewResultResponse(BaseModel):
     report_markdown: Optional[str] = None
     clean_wav_url: Optional[str] = None
     report_md_url: Optional[str] = None
+    result_json_url: Optional[str] = None
