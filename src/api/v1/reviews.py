@@ -3,7 +3,6 @@
 import copy
 import json
 import os
-import re
 import shutil
 import uuid
 from typing import Optional
@@ -23,6 +22,10 @@ from src.core.security import verify_token
 
 # 版本化业务路由：/v1/reviews/...
 router = APIRouter(prefix="/v1/reviews", tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
+
+# 允许受理的音频后缀（非 16-bit PCM WAV 由 prepare 阶段调用 ffmpeg 自动转码）
+ALLOWED_AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".wma")
+VALID_STAGES = {"prepare", "clean", "analyze", "review"}
 
 # KamlPro / IndexTTS-API 标准调度路由：/status/{task_id}、/cancel/{task_id}
 kaml_router = APIRouter(tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
@@ -79,13 +82,13 @@ def create_audio_review(
         default=None, description="上传的配对 .srt 字幕文件（可选，推荐提供）"
     ),
     wav_path: Optional[str] = Form(
-        default=None, description="服务端本地 .wav 绝对路径（同机调用推荐，零拷贝，与 wav 二选一）"
+        default=None, description="服务端本地音频绝对路径（支持 wav/mp3/flac/m4a/ogg/opus/aac/wma，同机推荐，与 wav 二选一）"
     ),
     srt_path: Optional[str] = Form(
         default=None, description="服务端本地 .srt 绝对路径（可选）"
     ),
     stages: Optional[str] = Form(
-        default=None, description="逗号分隔执行阶段，如 'prepare,clean' 或 'prepare,clean,analyze,review'（clean 必含）"
+        default=None, description="逗号分隔执行阶段，留空或纯空白默认 prepare,clean,analyze,review；传值时 clean 必含"
     ),
     min_algo_score_for_omni: Optional[float] = Form(
         default=None,
@@ -97,15 +100,29 @@ def create_audio_review(
         default=None, description="是否导出疑点试听切片（默认 true；跑 analyze/review 请保持 true）"
     ),
 ):
-    # 先校验全部参数，避免校验失败时在 tasks/ 下残留空目录
+    # 先校验全部参数，避免校验失败时在 tasks/ 下残留空目录或浪费队列/显存
     if wav is None and not (wav_path and os.path.isfile(wav_path)):
-        raise HTTPException(status_code=400, detail="请上传 wav 文件或提供有效的服务端 wav_path")
+        raise HTTPException(status_code=400, detail="请上传音频文件或提供有效的服务端 wav_path")
+    if wav is not None:
+        upload_ext = os.path.splitext(wav.filename or "")[1].lower()
+        if upload_ext not in ALLOWED_AUDIO_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的音频后缀 '{upload_ext or '(无后缀)'}'，支持：{', '.join(ALLOWED_AUDIO_EXTS)}",
+            )
+    else:
+        path_ext = os.path.splitext(wav_path or "")[1].lower()
+        if path_ext not in ALLOWED_AUDIO_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的音频后缀 '{path_ext or '(无后缀)'}'，支持：{', '.join(ALLOWED_AUDIO_EXTS)}",
+            )
     if srt is None and srt_path and not os.path.isfile(srt_path):
         raise HTTPException(status_code=400, detail=f"指定的 srt_path 不存在：{srt_path}")
 
-    valid_stages = {"prepare", "clean", "analyze", "review"}
-    stage_list = [s.strip() for s in stages.split(",") if s.strip()] if stages else list(DEFAULT_STAGES)
-    invalid = [s for s in stage_list if s not in valid_stages]
+    parsed_stages = list(dict.fromkeys(s.strip() for s in (stages or "").split(",") if s.strip()))
+    stage_list = parsed_stages if parsed_stages else list(DEFAULT_STAGES)
+    invalid = [s for s in stage_list if s not in VALID_STAGES]
     if invalid:
         raise HTTPException(status_code=400, detail=f"不支持的阶段：{invalid}（可选 prepare,clean,analyze,review）")
     if "clean" not in stage_list:
@@ -116,8 +133,7 @@ def create_audio_review(
     os.makedirs(job_dir, exist_ok=True)
 
     if wav is not None:
-        raw_ext = os.path.splitext(wav.filename or "")[1].lower()
-        ext = raw_ext if re.fullmatch(r"\.[a-z0-9]{1,8}", raw_ext) else ".wav"
+        ext = os.path.splitext(wav.filename or "")[1].lower()
         in_wav = os.path.join(job_dir, f"input{ext}")
         with open(in_wav, "wb") as f:
             shutil.copyfileobj(wav.file, f, length=8 * 1024 * 1024)
