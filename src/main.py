@@ -97,6 +97,7 @@ app = FastAPI(
 )
 
 app.include_router(system.router)
+app.include_router(reviews_v1.upload_router)
 app.include_router(reviews_v1.router)
 app.include_router(reviews_v1.kaml_router)
 app.include_router(media.router)

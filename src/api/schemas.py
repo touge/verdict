@@ -28,6 +28,13 @@ class ReviewSubmitResponse(BaseModel):
     stages: List[str] = Field(..., description="本次任务实际排期的阶段列表")
 
 
+class UploadResponse(BaseModel):
+    status: str = Field("success", description="固定为 success")
+    code: int = Field(0, description="业务码（0 表示成功）")
+    message: str = Field("上传完成", description="说明信息")
+    data: Dict[str, Any] = Field(..., description='含 {"task_id": "...", "files": {...}}')
+
+
 class KamlStatusData(BaseModel):
     task_id: str = Field(..., description="任务 ID")
     stage: str = Field(..., description="当前阶段：queued / prepare / clean / analyze / review / done / failed")

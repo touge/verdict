@@ -1,9 +1,11 @@
-"""API v1：纯音频质检任务路由（含 KamlPro 标准 /status 与 /cancel 根路径入口）。"""
+"""API v1：纯音频质检任务路由（含预上传 /v1/upload 与 KamlPro 标准 /status、/cancel 根路径入口）。"""
 
 import copy
 import json
 import os
+import re
 import shutil
+import time
 import uuid
 from typing import Optional
 
@@ -16,9 +18,13 @@ from src.api.schemas import (
     ReviewStatusResponse,
     ReviewSubmitResponse,
     StandardEnvelope,
+    UploadResponse,
 )
 from src.core.runtime import CFG, DEFAULT_STAGES, TASKS_DIR, worker
 from src.core.security import verify_token
+
+# 预上传路由：/v1/upload
+upload_router = APIRouter(prefix="/v1", tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
 
 # 版本化业务路由：/v1/reviews/...
 router = APIRouter(prefix="/v1/reviews", tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
@@ -26,9 +32,71 @@ router = APIRouter(prefix="/v1/reviews", tags=["音频评审 v1"], dependencies=
 # 允许受理的音频后缀（非 16-bit PCM WAV 由 prepare 阶段调用 ffmpeg 自动转码）
 ALLOWED_AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".wma")
 VALID_STAGES = {"prepare", "clean", "analyze", "review"}
+_SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # KamlPro / IndexTTS-API 标准调度路由：/status/{task_id}、/cancel/{task_id}
 kaml_router = APIRouter(tags=["音频评审 v1"], dependencies=[Depends(verify_token)])
+
+
+def _validate_task_id(task_id: str) -> str:
+    tid = task_id.strip()
+    if not _SAFE_TASK_ID_RE.match(tid):
+        raise HTTPException(
+            status_code=400,
+            detail=f"非法的 task_id 格式：{task_id!r}（仅允许字母/数字/_/-，最长 64 位）",
+        )
+    return tid
+
+
+def _ensure_not_running(task_id: str) -> None:
+    existing = worker.get_job(task_id)
+    if existing is not None and (existing["status"] == "queued" or str(existing["status"]).startswith("running_")):
+        raise HTTPException(
+            status_code=409,
+            detail=f"任务 {task_id} 当前状态为 {existing['status']}，不可覆盖或重复提交",
+        )
+
+
+def _write_upload_atomic(target_path: str, upload: UploadFile, chunk_size: int = 8 * 1024 * 1024) -> None:
+    parent = os.path.dirname(target_path)
+    base = os.path.basename(target_path)
+    tmp_path = os.path.join(parent, f".{base}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        with open(tmp_path, "wb") as f:
+            shutil.copyfileobj(upload.file, f, length=chunk_size)
+        os.replace(tmp_path, target_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _load_upload_meta(job_dir: str) -> dict:
+    meta_path = os.path.join(job_dir, "upload_meta.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def _find_uploaded_audio(job_dir: str, meta: dict) -> Optional[str]:
+    recorded = meta.get("wav_filename")
+    if recorded:
+        cand = os.path.join(job_dir, recorded)
+        if os.path.isfile(cand):
+            return cand
+    for ext in ALLOWED_AUDIO_EXTS:
+        cand = os.path.join(job_dir, f"input{ext}")
+        if os.path.isfile(cand):
+            return cand
+    return None
 
 
 def _attach_urls(task_id: str, data: dict) -> dict:
@@ -42,47 +110,95 @@ def _attach_urls(task_id: str, data: dict) -> dict:
     return data
 
 
+@upload_router.post(
+    "/upload",
+    summary="预上传质检音频与字幕（返回 task_id，零排队、零显存）",
+    response_model=UploadResponse,
+    description=(
+        "支持一次上传 `wav`（或兼容字段 `audio`）+ 可选 `srt`，也支持携带同一个 `task_id` 分步补传。\n\n"
+        "- 不传 `task_id` 时由本服务生成 12 位随机 ID；\n"
+        "- 文件直接落盘到 `tasks/<task_id>/`，后续调用 `POST /v1/reviews/audio` 只需传同一个 `task_id`。"
+    ),
+)
+def upload_review_files(
+    task_id: Optional[str] = Form(default=None, description="可选自定义 task_id（不传则自动生成；可分步上传至同一目录）"),
+    wav: Optional[UploadFile] = File(default=None, description="音频文件（wav/mp3/flac/m4a/ogg 等）"),
+    audio: Optional[UploadFile] = File(default=None, description="兼容字段：同 wav"),
+    srt: Optional[UploadFile] = File(default=None, description="可选配对 .srt 字幕文件"),
+):
+    audio_upload = wav or audio
+    if audio_upload is None and srt is None:
+        raise HTTPException(status_code=400, detail="请至少上传 wav（或 audio）或 srt 中的一项")
+
+    if audio_upload is not None:
+        upload_ext = os.path.splitext(audio_upload.filename or "")[1].lower()
+        if upload_ext not in ALLOWED_AUDIO_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"不支持的音频后缀 '{upload_ext or '(无后缀)'}'，支持：{', '.join(ALLOWED_AUDIO_EXTS)}",
+            )
+
+    resolved_tid = _validate_task_id(task_id) if (task_id and task_id.strip()) else uuid.uuid4().hex[:12]
+    _ensure_not_running(resolved_tid)
+
+    job_dir = os.path.join(TASKS_DIR, resolved_tid)
+    os.makedirs(job_dir, exist_ok=True)
+    meta = _load_upload_meta(job_dir)
+    meta.setdefault("task_id", resolved_tid)
+    meta.setdefault("created_at", time.time())
+    files_meta = dict(meta.get("files") or {})
+
+    if audio_upload is not None:
+        ext = os.path.splitext(audio_upload.filename or "")[1].lower()
+        audio_name = f"input{ext}"
+        _write_upload_atomic(os.path.join(job_dir, audio_name), audio_upload, chunk_size=8 * 1024 * 1024)
+        meta["wav_filename"] = audio_name
+        meta["wav_original_name"] = audio_upload.filename or audio_name
+        files_meta["wav"] = audio_name
+
+    if srt is not None:
+        _write_upload_atomic(os.path.join(job_dir, "input.srt"), srt, chunk_size=1024 * 1024)
+        meta["srt_filename"] = "input.srt"
+        meta["srt_original_name"] = srt.filename or "input.srt"
+        files_meta["srt"] = "input.srt"
+
+    meta["files"] = files_meta
+    meta["updated_at"] = time.time()
+    with open(os.path.join(job_dir, "upload_meta.json"), "w", encoding="utf-8") as mf:
+        json.dump(meta, mf, ensure_ascii=False, indent=2)
+
+    return {
+        "status": "success",
+        "code": 0,
+        "message": "上传完成",
+        "data": {
+            "task_id": resolved_tid,
+            "files": files_meta,
+            "has_wav": _find_uploaded_audio(job_dir, meta) is not None,
+            "has_srt": os.path.isfile(os.path.join(job_dir, "input.srt")),
+        },
+    }
+
+
 @router.post(
     "/audio",
     summary="提交纯音频质检任务",
     response_model=ReviewSubmitResponse,
     description=(
-        "提交一条音频文件（支持 `.wav`（含 24/32-bit/float）、`.mp3`、`.flac`、`.m4a`、`.ogg`、`.aac` 等常见格式，"
-        "非 16-bit PCM WAV 由 `prepare` 阶段自动通过 `ffmpeg` 转码）及可选配对 `.srt` 字幕，加入纯内存单卡 FIFO 队列异步评审。\n\n"
-        "### 基础示例（同机路径调用）\n"
-        "```text\n"
-        "wav_path = D:/AIGC/KalmComputingCenter/verdict/test/master_audio.wav\n"
-        "srt_path = D:/AIGC/KalmComputingCenter/verdict/test/master_subtitle.srt\n"
-        "```\n\n"
-        "### 完整示例（含可选参数）\n"
-        "```text\n"
-        "wav_path                = D:/path/to/master_audio.wav   // 与上传 wav 二选一\n"
-        "srt_path                = D:/path/to/master_subtitle.srt // 可选\n"
-        "stages                  = prepare,clean,analyze,review  // 可选，默认全流程（clean 必含）\n"
-        "min_algo_score_for_omni = 0.0                           // 可选，0.0=全量听审\n"
-        "export_clips            = true                          // 可选，是否生成可试听切片\n"
-        "```\n\n"
-        "### 返回示例（对齐 KamlPro / IndexTTS-API）\n"
-        "```json\n"
-        "{\n"
-        '  "status": "success",\n'
-        '  "code": 0,\n'
-        '  "message": "任务已入队",\n'
-        '  "data": { "task_id": "a1b2c3d4e5f6" },\n'
-        '  "stages": ["prepare", "clean", "analyze", "review"]\n'
-        "}\n"
-        "```"
+        "支持两步式预上传（先调 `POST /v1/upload` 拿 `task_id`，此处仅传 `task_id` 与参数），"
+        "同时兼容直接上传 `wav`/`srt` 或传同机绝对路径 `wav_path`/`srt_path`。"
     ),
 )
 def create_audio_review(
+    task_id: Optional[str] = Form(default=None, description="可选：复用 POST /v1/upload 返回的 task_id"),
     wav: Optional[UploadFile] = File(
-        default=None, description="上传的音频文件（wav/mp3/flac/m4a/ogg 等，与 wav_path 二选一；无大小上限，超大文件推荐走同机 wav_path）"
+        default=None, description="上传的音频文件（wav/mp3/flac/m4a/ogg 等，未传 task_id 时与 wav_path 二选一）"
     ),
     srt: Optional[UploadFile] = File(
         default=None, description="上传的配对 .srt 字幕文件（可选，推荐提供）"
     ),
     wav_path: Optional[str] = Form(
-        default=None, description="服务端本地音频绝对路径（支持 wav/mp3/flac/m4a/ogg/opus/aac/wma，同机推荐，与 wav 二选一）"
+        default=None, description="服务端本地音频绝对路径（兼容同机调试）"
     ),
     srt_path: Optional[str] = Form(
         default=None, description="服务端本地 .srt 绝对路径（可选）"
@@ -100,9 +216,24 @@ def create_audio_review(
         default=None, description="是否导出疑点试听切片（默认 true；跑 analyze/review 请保持 true）"
     ),
 ):
+    reusing_task = bool(task_id and task_id.strip())
+    if reusing_task:
+        resolved_tid = _validate_task_id(task_id or "")
+        _ensure_not_running(resolved_tid)
+        job_dir = os.path.join(TASKS_DIR, resolved_tid)
+        if not os.path.isdir(job_dir):
+            raise HTTPException(status_code=404, detail=f"task_id 不存在或尚未上传文件：{resolved_tid}")
+        meta = _load_upload_meta(job_dir)
+    else:
+        resolved_tid = uuid.uuid4().hex[:12]
+        job_dir = os.path.join(TASKS_DIR, resolved_tid)
+        meta = {}
+
+    existing_wav = _find_uploaded_audio(job_dir, meta) if reusing_task else None
+
     # 先校验全部参数，避免校验失败时在 tasks/ 下残留空目录或浪费队列/显存
-    if wav is None and not (wav_path and os.path.isfile(wav_path)):
-        raise HTTPException(status_code=400, detail="请上传音频文件或提供有效的服务端 wav_path")
+    if wav is None and not (wav_path and os.path.isfile(wav_path)) and existing_wav is None:
+        raise HTTPException(status_code=400, detail="请先通过 /v1/upload 上传音频，或在此接口上传 wav / 提供有效 wav_path")
     if wav is not None:
         upload_ext = os.path.splitext(wav.filename or "")[1].lower()
         if upload_ext not in ALLOWED_AUDIO_EXTS:
@@ -110,7 +241,7 @@ def create_audio_review(
                 status_code=400,
                 detail=f"不支持的音频后缀 '{upload_ext or '(无后缀)'}'，支持：{', '.join(ALLOWED_AUDIO_EXTS)}",
             )
-    else:
+    elif wav_path:
         path_ext = os.path.splitext(wav_path or "")[1].lower()
         if path_ext not in ALLOWED_AUDIO_EXTS:
             raise HTTPException(
@@ -128,25 +259,29 @@ def create_audio_review(
     if "clean" not in stage_list:
         raise HTTPException(status_code=400, detail="stages 必须包含 clean")
 
-    task_id = uuid.uuid4().hex[:12]
-    job_dir = os.path.join(TASKS_DIR, task_id)
     os.makedirs(job_dir, exist_ok=True)
 
     if wav is not None:
         ext = os.path.splitext(wav.filename or "")[1].lower()
         in_wav = os.path.join(job_dir, f"input{ext}")
-        with open(in_wav, "wb") as f:
-            shutil.copyfileobj(wav.file, f, length=8 * 1024 * 1024)
+        _write_upload_atomic(in_wav, wav, chunk_size=8 * 1024 * 1024)
+        wav_source = "upload"
+    elif wav_path:
+        in_wav = os.path.abspath(wav_path)
+        wav_source = "local_path"
     else:
-        in_wav = os.path.abspath(wav_path)  # type: ignore[arg-type]
+        assert existing_wav is not None
+        in_wav = os.path.abspath(existing_wav)
+        wav_source = "pre_uploaded"
 
     in_srt = None
     if srt is not None:
         in_srt = os.path.join(job_dir, "input.srt")
-        with open(in_srt, "wb") as f:
-            shutil.copyfileobj(srt.file, f, length=1024 * 1024)
+        _write_upload_atomic(in_srt, srt, chunk_size=1024 * 1024)
     elif srt_path:
         in_srt = os.path.abspath(srt_path)
+    elif reusing_task and os.path.isfile(os.path.join(job_dir, "input.srt")):
+        in_srt = os.path.abspath(os.path.join(job_dir, "input.srt"))
 
     if min_algo_score_for_omni is not None or export_clips is not None:
         job_cfg = copy.deepcopy(CFG)
@@ -159,12 +294,24 @@ def create_audio_review(
         with open(os.path.join(job_dir, "config.yaml"), "w", encoding="utf-8") as cf:
             yaml.safe_dump(job_cfg, cf, allow_unicode=True, sort_keys=False)
 
-    worker.enqueue(task_id, in_wav, in_srt, job_dir, stage_list)
+    request_snapshot = {
+        "task_id": resolved_tid,
+        "wav_source": wav_source,
+        "saved_wav": in_wav,
+        "saved_srt": in_srt,
+        "stages": stage_list,
+        "min_algo_score_for_omni": min_algo_score_for_omni,
+        "export_clips": export_clips,
+    }
+    with open(os.path.join(job_dir, "request.json"), "w", encoding="utf-8") as rf:
+        json.dump(request_snapshot, rf, ensure_ascii=False, indent=2)
+
+    worker.enqueue(resolved_tid, in_wav, in_srt, job_dir, stage_list)
     return {
         "status": "success",
         "code": 0,
         "message": "任务已入队",
-        "data": {"task_id": task_id},
+        "data": {"task_id": resolved_tid},
         "stages": stage_list,
     }
 

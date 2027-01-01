@@ -111,7 +111,8 @@ launcher.bat
 - 鉴权：除 `GET /health` 外所有接口均需 Bearer Token（`config.yaml` 中 `api.token`，或环境变量 `VERDICT_API_TOKEN` 覆盖；留空则关闭鉴权仅限本机调试）
   - 业务/调度接口：请求头 `Authorization: Bearer <token>`
   - 试听/下载接口（`/preview/...`、`/files/...`）：支持请求头 `Authorization: Bearer <token>` 或查询参数 `?token=<token>`
-- 提交任务：`POST /v1/reviews/audio`（支持 `.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.opus` / `.aac` / `.wma`，非 16-bit PCM WAV 自动 `ffmpeg` 转码；`stages` 留空或纯空白默认全流程 `prepare,clean,analyze,review`）
+- 预上传文件（推荐两步式，返回 `task_id`，零排队零显存）：`POST /v1/upload`（支持 `wav`/`audio` 与可选 `srt`）
+- 提交任务：`POST /v1/reviews/audio`（支持传 `task_id` 复用预上传目录，也兼容直传 `.wav` / `.mp3` / `.flac` / `.m4a` / `.ogg` / `.opus` / `.aac` / `.wma`；`stages` 留空或纯空白默认全流程 `prepare,clean,analyze,review`）
 - 查询实时进度（KamlPro 轮询）：`GET /status/{task_id}`（兼容 `GET /v1/reviews/{task_id}`）
 - 取消任务：`POST /cancel/{task_id}`
 - 显存状态：`POST /free`
