@@ -90,7 +90,7 @@ python run_cli.py --wav D:\path\to\master_audio.wav --srt D:\path\to\master_subt
 
 | 阶段名 | 对应脚本 | 干什么活 | 需要 GPU / 模型吗？ | 产出文件（在 `tasks/<task_id>/` 下） |
 | --- | --- | --- | --- | --- |
-| `prepare` | `src/pipelines/prepare.py` | 校验原音频是否为 16-bit PCM，并派生一份 `16kHz` 单声道推理副轨（不改动原音频时长） | 不需要（纯 CPU） | `stages/infer_16k_mono.wav`、`stages/prepare.json`、`stages/prepare.log` |
+| `prepare` | `src/pipelines/prepare.py` | 校验格式（非 16-bit PCM WAV如 `mp3`/`flac`/`m4a`/`24-bit wav` 自动 `ffmpeg` 转码），并派生 `16kHz` 单声道推理副轨 | 不需要（纯 CPU） | `stages/infer_16k_mono.wav`、`stages/prepare.json`、`stages/prepare.log`（转码时含 `stages/normalized_input.wav`） |
 | `clean` | `src/pipelines/clean.py` | 零漂移压制静音缝爆破音 + 软拐点限幅 + 按字幕粗筛停顿/语速/高危多音字 + 自动切好试听短切片 | 不需要（纯 CPU） | `clean_master.wav`、`clips/*.wav`、`stages/clean.json`、`stages/clean.log` |
 | `analyze` | `src/pipelines/analyze.py` | SenseVoice 全片批量听写 + Qwen3 字级强制对齐（算真实语速）+ UTMOS 自然度评分 | 需要（`SenseVoiceSmall`、`Qwen3-ForcedAligner-0.6B`、`UTMOS-PyTorch`） | `stages/analyze.json`、`stages/analyze.log` |
 | `review` | `src/pipelines/review.py` | 用 Omni 大模型仅听前序筛出来的疑难切片（含多音字与发音双路盲听），输出最终 `red/yellow/green` 裁决 | 需要（`Qwen2.5-Omni-7B-AWQ` 或 `MiniCPM-o-4_5`） | `stages/review.json`、`stages/review.log` |

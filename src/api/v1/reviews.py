@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import uuid
 from typing import Optional
@@ -43,7 +44,8 @@ def _attach_urls(task_id: str, data: dict) -> dict:
     summary="提交纯音频质检任务",
     response_model=ReviewSubmitResponse,
     description=(
-        "提交一条 `16-bit PCM .wav` 音频及可选配对 `.srt` 字幕，加入纯内存单卡 FIFO 队列异步评审。\n\n"
+        "提交一条音频文件（支持 `.wav`（含 24/32-bit/float）、`.mp3`、`.flac`、`.m4a`、`.ogg`、`.aac` 等常见格式，"
+        "非 16-bit PCM WAV 由 `prepare` 阶段自动通过 `ffmpeg` 转码）及可选配对 `.srt` 字幕，加入纯内存单卡 FIFO 队列异步评审。\n\n"
         "### 基础示例（同机路径调用）\n"
         "```text\n"
         "wav_path = D:/AIGC/KalmComputingCenter/verdict/test/master_audio.wav\n"
@@ -71,7 +73,7 @@ def _attach_urls(task_id: str, data: dict) -> dict:
 )
 def create_audio_review(
     wav: Optional[UploadFile] = File(
-        default=None, description="上传的 16-bit PCM .wav 音频文件（与 wav_path 二选一；无大小上限，超大文件推荐走同机 wav_path）"
+        default=None, description="上传的音频文件（wav/mp3/flac/m4a/ogg 等，与 wav_path 二选一；无大小上限，超大文件推荐走同机 wav_path）"
     ),
     srt: Optional[UploadFile] = File(
         default=None, description="上传的配对 .srt 字幕文件（可选，推荐提供）"
@@ -114,7 +116,9 @@ def create_audio_review(
     os.makedirs(job_dir, exist_ok=True)
 
     if wav is not None:
-        in_wav = os.path.join(job_dir, "input.wav")
+        raw_ext = os.path.splitext(wav.filename or "")[1].lower()
+        ext = raw_ext if re.fullmatch(r"\.[a-z0-9]{1,8}", raw_ext) else ".wav"
+        in_wav = os.path.join(job_dir, f"input{ext}")
         with open(in_wav, "wb") as f:
             shutil.copyfileobj(wav.file, f, length=8 * 1024 * 1024)
     else:

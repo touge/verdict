@@ -108,12 +108,21 @@ def run_stage1(wav_in: str, srt_in: Optional[str], job_dir: str, cfg: Dict[str, 
 
     clean_wav = os.path.join(job_dir, "clean_master.wav")
 
-    with wave.open(wav_in, "rb") as w:
+    # 若 prepare 阶段已做多格式自动转码（如 mp3 / flac / 24-bit wav），优先读取转码后的无损 16-bit PCM WAV
+    src_wav = wav_in
+    prep_json = os.path.join(job_dir, "stages", "prepare.json")
+    if os.path.isfile(prep_json):
+        with open(prep_json, "r", encoding="utf-8") as pf:
+            norm_wav = json.load(pf).get("normalized_wav")
+        if norm_wav and os.path.isfile(norm_wav):
+            src_wav = norm_wav
+
+    with wave.open(src_wav, "rb") as w:
         params = w.getparams()
         sr, nch, sw = params.framerate, params.nchannels, params.sampwidth
         raw = w.readframes(params.nframes)
     if sw != 2:
-        raise ValueError(f"Only 16-bit PCM WAV supported, got sampwidth={sw}")
+        raise ValueError(f"Only 16-bit PCM WAV supported (run prepare stage to auto-transcode), got sampwidth={sw}")
 
     data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if nch > 1:
